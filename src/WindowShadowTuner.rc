@@ -1,0 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jean-Cyril Poiraud <jclgms@gmail.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include <windows.h>
+
+1 ICON "WindowShadowTuner.ico"

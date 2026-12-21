@@ -1,0 +1,427 @@
+# WindowShadowTuner
+
+Règle la **taille/le flou** et l'**intensité** des ombres natives des fenêtres de
+Windows, sans outil tiers comme Windhawk : un CLI (`WindowShadowTuner.exe`), une
+interface graphique native (`WindowShadowTunerGui.exe`) et un petit payload
+injecté dans `dwm.exe` (`WindowShadowTunerPayload.dll`).
+
+Windows ne propose qu'un interrupteur global « Afficher les ombres sous les
+fenêtres » (Options de performances). Le réglage fin des ombres est calculé
+dans `uDWM.dll` par `CWindowBorder::GetShadowParameters` ; le payload accroche
+cette fonction et met à l'échelle ses sorties. C'est le même principe que le mod
+Windhawk « Windows Shadows Tuner » de HaVeN80, mais tout le code est ici et
+l'outil ne dépend d'aucun logiciel externe.
+
+## Fonctionnalités
+
+- Intensité de l'ombre : **0 à 300 %** (100 % = ombre d'origine de Windows,
+  50 % = plus discrète, 0 % = invisible).
+- Taille et flou de l'ombre : **50 à 150 %** (100 % = origine).
+- Désactivation (`off`) : restaure immédiatement les ombres d'origine.
+- Réglage appliqué aux fenêtres déjà ouvertes (bascule interne du réglage
+  système, sans écriture dans le profil).
+- **Interface graphique native Win32/GDI+** reprenant les principes de
+  BacklightSync / SoundIconHider : cartes arrondies, interrupteur et boutons
+  pas-à-pas dessinés en owner-draw, thème `Auto` / `Clair` / `Sombre` avec
+  couleur d'accentuation Windows et barre de titre accordée, adaptation aux DPI
+  par moniteur, mémorisation de la position de la fenêtre (`GuiX`/`GuiY`),
+  instance unique, navigation clavier (Tab, Espace/Entrée), réglages par
+  utilisateur dans `HKCU`.
+- **Démarrage avec Windows** (optionnel) : tâche planifiée `WindowShadowTuner`
+  qui exécute `WindowShadowTuner.exe resume` à l'ouverture de session avec les
+  privilèges les plus élevés (sans invite UAC, même sur batterie) pour
+  réinjecter le payload dans le nouveau `dwm.exe` — uniquement si le réglage
+  enregistré est activé. Aucun service, aucun processus résident ; aucun
+  réglage Windows existant n'est modifié durablement.
+- **Mise à jour du payload à chaud** : si `bin\WindowShadowTunerPayload.dll`
+  diffère de la copie chargée dans `dwm.exe`, `status` l'indique, `on`/`apply`
+  avertissent et l'interface affiche `À recharger` ; `WindowShadowTuner.exe
+  reload` (administrateur) redémarre `dwm.exe` puis réinjecte la nouvelle DLL.
+
+## Utilisation
+
+### Interface graphique
+
+```powershell
+cd bin
+.\WindowShadowTunerGui.exe
+```
+
+- **Ombres des fenêtres** : l'interrupteur active/désactive le réglage.
+  - Payload déjà chargé dans `dwm.exe` : l'activation et la désactivation sont
+    immédiates, **sans élévation**.
+  - Payload absent (démarrage de Windows, redémarrage de DWM) : l'activation
+    enregistre le réglage puis lance `WindowShadowTuner.exe on` élevé (invite
+    UAC) ; c'est le seul chemin qui peut injecter dans `dwm.exe`. Refuser
+    l'UAC annule l'activation (l'interrupteur revient à désactivé).
+  - Payload refusé (uDWM inconnue) : la fenêtre affiche le motif du refus.
+- **Intensité** (0 à 300 %) et **Taille et flou** (50 à 150 %) : boutons − / +,
+  pas de 5, appliqués en direct au payload quand il est actif.
+- **Thème** : `Auto` (suit Windows), `Clair`, `Sombre` — mémorisé dans
+  `GuiTheme`, avec la couleur d'accentuation Windows.
+- **Langue** : `Auto` (suit la langue d'affichage de Windows), `FR`, `EN` —
+  mémorisé dans `Language` (0 auto, 1 français, 2 anglais). Le changement est
+  immédiat dans l'interface (titre, cartes, libellés, noms d'accessibilité,
+  messages d'erreur) et le CLI suit le même réglage ; une modification faite
+  par `WindowShadowTuner.exe language` pendant que la fenêtre est ouverte est
+  reprise à la seconde suivante.
+- **Démarrer avec Windows** : l'interrupteur installe/retire la tâche planifiée
+  en lançant `WindowShadowTuner.exe autostart on|off` élevé (invite UAC au
+  changement). Activée, la tâche réapplique le réglage enregistré à chaque
+  ouverture de session, sans UAC ; si le réglage est désactivé au moment du
+  logon, elle ne fait rien. L'état est relu à l'activation de la fenêtre et
+  toutes les 10 s à partir du XML de la tâche (sans lancer de processus) : une
+  tâche désactivée ou pointant vers un autre chemin n'est pas comptée comme
+  active ; réactiver l'interrupteur la réenregistre.
+- **Carte État** : réglage actif/inactif, intensité, taille et flou, état du
+  payload dans `dwm.exe` (`Absent`, `Démarrage`, `Hooks installés`, `Refusé`,
+  `À recharger` si `bin\WindowShadowTunerPayload.dll` diffère de la copie
+  chargée), réglage appliqué oui/non, version `uDWM` prise en charge.
+- Fermer la fenêtre quitte l'interface ; le payload continue de régler les
+  ombres dans `dwm.exe`. Une deuxième exécution de l'interface ramène la
+  fenêtre existante au premier plan. Les modifications faites par le CLI
+  pendant que l'interface est ouverte sont reprises dans la seconde.
+
+### Ligne de commande
+
+```powershell
+cd bin
+
+.\WindowShadowTuner.exe status
+.\WindowShadowTuner.exe apply --size 120            # taille/flou à 120 %, intensité inchangée
+.\WindowShadowTuner.exe apply --intensity 80        # intensité à 80 %
+.\WindowShadowTuner.exe apply --size 110 --intensity=90
+.\WindowShadowTuner.exe on                          # réapplique le réglage enregistré
+.\WindowShadowTuner.exe off                         # restaure les ombres d'origine
+.\WindowShadowTuner.exe resume                      # réapplique le réglage s'il est activé, sans le modifier (tâche d'ouverture de session)
+.\WindowShadowTuner.exe autostart on                # installe la tâche planifiée d'ouverture de session (administrateur)
+.\WindowShadowTuner.exe autostart off               # retire la tâche planifiée (administrateur)
+.\WindowShadowTuner.exe autostart status            # état de la tâche planifiée
+.\WindowShadowTuner.exe language                    # langue courante et langue effective
+.\WindowShadowTuner.exe language auto               # suit la langue d'affichage de Windows
+.\WindowShadowTuner.exe language fr                 # force le français (interface + CLI)
+.\WindowShadowTuner.exe language en                 # force l'anglais (UI + CLI)
+.\WindowShadowTuner.exe reload                      # remplace le payload chargé par la version de bin\ (redémarre dwm.exe ; administrateur)
+.\WindowShadowTuner.exe selfcheck                   # auto-contrôle du CLI (sans dwm.exe ni registre)
+```
+
+- La langue (0 auto, 1 français, 2 anglais) est enregistrée dans
+  `HKCU\Software\WindowShadowTuner\Language` (défaut : auto). En mode auto, la
+  langue est le français si la langue d'affichage de Windows est le français,
+  l'anglais sinon. `language` sans argument affiche le mode et la langue
+  effective ; la sortie du CLI (y compris `help` implicite, erreurs, `status`,
+  `autostart`) suit la langue courante.
+- Les réglages (`Enabled`, `Intensity`, `Size`) sont enregistrés dans
+  `HKCU\Software\WindowShadowTuner`. `apply` active le réglage ; `apply` sans
+  option équivaut à `on`.
+- **L'injection dans `dwm.exe` exige les droits administrateur**
+  (`SeDebugPrivilege`). Au premier `on`/`apply`, ouvrez un terminal
+  « Exécuter en tant qu'administrateur ». Si l'élévation manque, le réglage est
+  enregistré mais pas appliqué (message explicite, code de sortie 1).
+- Une fois le payload chargé, `status`, `apply`, `on` et `off` fonctionnent
+  **sans élévation** tant que `dwm.exe` tourne.
+- Le payload reste chargé dans `dwm.exe` jusqu'à son prochain démarrage
+  (redémarrage de Windows, changement de session ou crash de DWM). Pour qu'il
+  soit réinjecté automatiquement à chaque ouverture de session, activer
+  `autostart on` (ou l'interrupteur « Démarrer avec Windows » de l'interface) :
+  la tâche planifiée `WindowShadowTuner` exécute `WindowShadowTuner.exe resume`
+  au logon avec les privilèges les plus élevés, sans invite UAC, et seulement
+  si `Enabled=1`. Sans cette tâche, relancer `on`/`apply` en administrateur ou
+  rouvrir l'interface et réactiver (invite UAC). `resume` est la commande
+  utilisée par la tâche : elle réapplique le réglage enregistré sans le
+  modifier et ne fait rien si `Enabled=0`.
+- `on` et `apply` ne remplacent jamais une DLL déjà chargée dans `dwm.exe` :
+  si `bin\WindowShadowTunerPayload.dll` diffère de la copie chargée (déposée
+  dans `%ProgramData%\WindowShadowTuner`), ils affichent un avertissement et
+  `reload` (administrateur) redémarre `dwm.exe` puis réinjecte la nouvelle
+  version. Sans `reload`, une nouvelle DLL n'est prise en compte qu'au
+  prochain démarrage de DWM ou de Windows.
+- `autostart status` distingue une tâche absente, activée, désactivée ou
+  périmée (chemin d'action différent de `bin\WindowShadowTuner.exe`).
+
+`status` affiche le réglage enregistré, l'état détaillé de la tâche de
+démarrage avec Windows, l'état du payload (absent, en cours, hooks installés,
+refusé), un éventuel binaire obsolète, et le cas échéant la requête non encore
+appliquée.
+
+## Fonctionnement
+
+1. Le CLI crée une section de mémoire partagée de session
+   (`Local\WindowShadowTunerShared`), un événement auto-reset
+   (`Local\WindowShadowTunerEvent`) et un mutex de publication
+   (`Local\WindowShadowTunerRequest`), tous avec une DACL `Everyone` car
+   `dwm.exe` tourne dans le compte `DWM-1`, pas le nôtre. Toute publication
+   (CLI ou interface) prend le mutex, écrit la requête (`enabled`, `intensity`,
+   `size`), incrémente un numéro de séquence, signale l'événement puis attend
+   `appliedSeq >= seq` : deux publications concurrentes sont sérialisées et la
+   plus récente gagne.
+2. S'il n'y a aucun payload en vie, le CLI s'élève, active `SeDebugPrivilege`,
+   trouve le `dwm.exe` de la session, copie le payload dans
+   `%ProgramData%\WindowShadowTuner\WindowShadowTunerPayload.dll` puis l'y
+   injecte par `CreateRemoteThread` + `LoadLibraryW`. La copie est nécessaire
+   car `dwm.exe` tourne dans le compte `DWM-1`, qui n'a pas accès aux dossiers
+   personnels (ex. `C:\Perso`) ; ce dossier de dépôt donne la lecture à
+   `Everyone` et l'écriture uniquement aux administrateurs et à `SYSTEM`. S'il
+   existe déjà, son propriétaire doit être Administrateurs, SYSTEM ou
+   l'utilisateur courant, et ce ne doit pas être un lien ou une jonction ;
+   sinon le dépôt échoue (erreur 5).
+3. Le payload charge `uDWM.dll`, vérifie que le build correspond exactement
+   (horodatage, `SizeOfImage`, prologue de la fonction) puis installe un hook
+   MinHook sur `CWindowBorder::GetShadowParameters`. Le hook multiplie
+   `radius1`/`radius2` par l'échelle de taille et `alpha1`/`alpha2` par
+   l'échelle d'intensité (bornés à 1).
+4. Pour appliquer le réglage aux fenêtres existantes, le payload bascule
+   rapidement `SPI_SETDROPSHADOW` (FALSE puis TRUE après 100 ms, sans
+   `fWinIni`, donc sans écrire dans le profil) : DWM reconstruit ses ombres en
+   cache et rappelle la fonction accrochée. Le mod d'origine utilise la même
+   astuce.
+5. Le payload répond dans la section (état prêt, séquence appliquée, message
+   ou motif de refus). Entre deux réglages il est endormi
+   (`WaitForSingleObject` sur l'événement) : aucun réveil périodique dans
+   `dwm.exe`. À chaque réveil il applique les échelles, publie `appliedSeq`,
+   puis lance la reconstruction des ombres (≈ 100 ms) **après** l'acquittement.
+   Repli si l'événement est absent : interrogation toutes les 100 ms.
+6. `off` met `enabled = 0` : le hook laisse passer les valeurs d'origine et
+   DWM reconstruit les ombres normales. Les hooks restent posés jusqu'au
+   redémarrage de DWM, sans effet.
+7. L'interface graphique lit les mêmes valeurs HKCU et ouvre la section en
+   lecture/écriture : quand le payload est prêt (`ready = 1`), elle publie
+   directement les requêtes (interrupteur, −/+, désactivation) sans élévation.
+   Si la section est absente, la seule action qui en crée une est l'injection :
+   l'interface enregistre `Enabled=1` puis exécute le CLI `on` via
+   `ShellExecuteEx` (`runas`), attend sa fin et relit l'état ; si le CLI échoue
+   alors que le payload est en fait actif, l'interface resynchronise `Enabled=1`
+   au lieu de désactiver le réglage. Un timer d'une seconde recharge HKCU, la
+   section, la langue et l'état du binaire chargé ; le thème et l'état de la
+   tâche planifiée (XML de la tâche) sont revérifiés toutes les 10 s et sur
+   activation de fenêtre ; la position de la fenêtre est enregistrée à la
+   fermeture. L'interface n'est pas résidente : sa fermeture ne retire pas le
+   payload.
+8. Démarrage avec Windows : `autostart on` enregistre (une fois élevé, via les
+   cmdlets `ScheduledTasks` de PowerShell) une tâche planifiée
+   `WindowShadowTuner` déclenchée à l'ouverture de session de l'utilisateur
+   courant, en jeton interactif avec le niveau `HighestAvailable`, action
+   `"…\bin\WindowShadowTuner.exe" resume`, démarrage autorisé sur batterie et
+   sans arrêt au passage sur batterie. Au logon, `resume` ne fait rien si
+   `Enabled=0` ; sinon il crée la section, injecte le payload dans le
+   `dwm.exe` de la session (déjà élevé, donc sans UAC) et applique le réglage.
+   `autostart off` supprime la tâche via `schtasks /Delete` ; `autostart status`
+   et l'interface lisent le XML interne de la tâche
+   (`%SystemRoot%\System32\Tasks\WindowShadowTuner`, repli `schtasks /Query`) et
+   distinguent une tâche activée, désactivée, périmée (autre chemin) ou absente.
+9. Optimisations : le payload ne se réveille plus 10 fois par seconde dans
+   `dwm.exe` (aucun réveil au repos, réveil par événement) ; une requête est
+   acquittée avant les ≈ 100 ms de reconstruction des ombres, donc les clics
+   −/+ de l'interface ne bloquent plus pendant cette reconstruction ;
+   l'interface ne lance plus de processus pour suivre l'état de la tâche
+   planifiée (lecture directe du XML local) ; CLI et interface sondent les
+   séquences toutes les 5 ms au lieu de 25 ms. Mesure avant optimisation :
+   150 à 220 ms de blocage par clic −/+.
+10. Mise à jour du payload : `status`, `on`/`apply` et l'interface comparent
+    `bin\WindowShadowTunerPayload.dll` à la copie de `%ProgramData%` réellement
+    chargée par `dwm.exe` (comparaison octet par octet). En cas de différence,
+    avertissement et mention `À recharger` ; `reload` (élevé) arrête `dwm.exe`
+    (Windows le relance aussitôt), attend le nouveau processus puis réinjecte la
+    DLL de `bin\`. Le payload patiente jusqu'à 5 s si `uDWM.dll` n'est pas
+    encore chargé dans le nouveau `dwm.exe`.
+
+## Compilation
+
+```bat
+build.cmd
+```
+
+Prérequis :
+
+- Visual Studio 2019 Build Tools (MSVC 14.29 x64, `vcvars64.bat`) — chemin à
+  adapter dans `build.cmd` si l'installation diffère ;
+- MinHook 1.3.3 vendorisé dans `third_party\minhook` (BSD 2-Clause, copié du
+  projet SoundIconHider).
+
+Sorties dans `bin\` : `WindowShadowTuner.exe` (CLI), `WindowShadowTunerGui.exe`
+(interface graphique, icône incluse) et `WindowShadowTunerPayload.dll`.
+
+L'icône (`src\WindowShadowTuner.ico`, `assets\appicon.png`) se régénère avec
+`python tools\make_icon.py` (Pillow).
+
+Le payload est chargé par `dwm.exe` depuis sa copie dans
+`%ProgramData%\WindowShadowTuner` : `bin\WindowShadowTunerPayload.dll` n'est
+donc pas verrouillé et `build.cmd` peut toujours le remplacer. Une DLL déjà
+chargée dans `dwm.exe` n'est jamais déchargée à chaud : après une
+reconstruction, `WindowShadowTuner.exe status` le signale
+(`Payload binaire : obsolète`), l'interface affiche `À recharger`, et
+`WindowShadowTuner.exe reload` en administrateur redémarre `dwm.exe` pour
+charger la nouvelle version.
+
+### Auto-vérification (sans toucher à dwm.exe)
+
+```bat
+tools\selfcheck.cmd
+```
+
+Le test charge `uDWM.dll` et le payload dans son propre processus, vérifie que
+`uDWM.dll` correspond aux constantes partagées de `WindowShadowShared.h`, crée
+la section et l'événement de réveil, pilote la section comme le CLI (en
+signalant l'événement à chaque requête) et appelle `GetShadowParameters` pour
+vérifier les valeurs mises à l'échelle (50 %/120 %, désactivé, 0 %/50 %,
+300 %/150 % avec opacités bornées à 1). Il refuse de s'exécuter si un payload
+tourne déjà dans la session (section déjà créée). Comme le payload réel, il
+bascule brièvement le réglage système des ombres le temps du test.
+
+Le CLI a son propre auto-contrôle, sans toucher à `dwm.exe` ni au registre :
+
+```powershell
+.\bin\WindowShadowTuner.exe selfcheck
+```
+
+Il vérifie l'analyse des nombres (`ParseDword`), les bornes d'intensité et de
+taille/flou, la normalisation de la configuration, la résolution de langue
+(`fr`, `en`, mode invalide), l'échappement PowerShell (`PsSingleQuote`) et la
+lecture du XML d'une tâche planifiée (activée, désactivée, périmée, absente,
+entités XML).
+
+## Compatibilité
+
+Constantes ciblées (définies une seule fois dans `src\WindowShadowShared.h` et
+utilisées par le payload, l'interface et les auto-tests) :
+
+| Élément | Valeur |
+|---|---|
+| `uDWM.dll` | `C:\Windows\System32\uDWM.dll`, version 10.0.26100.9949 (Windows 11 26H2, build 26300.10253) |
+| `TimeDateStamp` PE | `0xD38D6597` |
+| `SizeOfImage` | `0x150000` |
+| RVA `CWindowBorder::GetShadowParameters` | `0x1723C` |
+| Prologue attendu (24 octets) | `4C 8B 54 24 28 33 C0 4C 8B 5C 24 30 41 89 00 41 89 01 41 89 02 41 89 03` |
+
+Si `uDWM.dll` ne correspond pas exactement (mise à jour Windows, autre build),
+le payload **refuse de s'accrocher** (aucun crash) et le CLI affiche par exemple
+`Refus du payload : uDWM.dll: unsupported build (timestamp 0x…, image 0x…)`.
+
+### Mettre à jour après une mise à jour Windows
+
+1. Compiler `tools\resolve-symbol.cpp` (une fois, depuis un terminal
+   développeur ouvert par `vcvars64.bat`) :
+
+   ```bat
+   cl /nologo /O2 /std:c++17 /EHsc /MT /utf-8 /DUNICODE /D_UNICODE ^
+      tools\resolve-symbol.cpp /Fe:build\resolve-symbol.exe /link dbghelp.lib
+   ```
+
+2. Lui faire lire `uDWM.dll` : il imprime l'horodatage, `SizeOfImage`, le nom
+   du PDB et l'URL du serveur de symboles Microsoft (même si le PDB manque) :
+
+   ```powershell
+   .\build\resolve-symbol.exe C:\Windows\System32\uDWM.dll "$env:TEMP\sym" GetShadowParameters
+   ```
+
+3. Télécharger le PDB à l'emplacement attendu
+   (`<dossier>\uDWM.pdb\<clé>\uDWM.pdb`, clé et URL données à l'étape 2) :
+
+   ```powershell
+   $key = '443E26FB847C8E10823D10D17DA992891'   # clé imprimée à l'étape 2
+   $dir = "$env:TEMP\sym\uDWM.pdb\$key"
+   New-Item -ItemType Directory -Force $dir | Out-Null
+   Invoke-WebRequest "https://msdl.microsoft.com/download/symbols/uDWM.pdb/$key/uDWM.pdb" -OutFile "$dir\uDWM.pdb"
+   ```
+
+4. Relancer la commande de l'étape 2 : elle imprime la RVA et les 24 premiers
+   octets (prologue) de `CWindowBorder::GetShadowParameters`.
+5. Reporter `kUdwmTimeDateStamp`, `kUdwmSizeOfImage`,
+   `kUdwmGetShadowParametersRva`, `kUdwmExpectedPrologue` et `kUdwmVersion`
+   dans `src\WindowShadowShared.h` (seul fichier à modifier : payload, interface
+   et auto-tests les lisent), puis recompiler (`build.cmd`), lancer
+   `tools\selfcheck.cmd` (payload non chargé) et `WindowShadowTuner.exe selfcheck`.
+
+## Limites et risques
+
+- **Injection dans `dwm.exe`**, processus critique du bureau. Un plantage de
+  DWM fait clignoter l'écran et redémarrer le compositeur ; les constantes
+  strictes et le prologue vérifié limitent le risque de cibler du code
+  différent, sans l'éliminer. Une mise à jour Windows peut invalider le hook.
+- **Fonctionnement réel dans `dwm.exe` validé sur ce poste** (Windows 11 26H2,
+  build 26300.10253, uDWM 10.0.26100.9949) : injection élevée réussie depuis
+  la copie `%ProgramData%\WindowShadowTuner` (une première tentative avait
+  échoué : `dwm.exe`, compte `DWM-1`, n'a pas accès à `C:\Perso`), hooks
+  installés, `150 %/150 %` puis `70 %/80 %` appliqués, `off`/`on` sans
+  élévation confirmés, `dwm.exe` toujours répondant. Le rendu visuel exact
+  (amplitude de l'ombre à l'écran) n'a pas été mesuré au pixel près.
+- Sans la tâche « Démarrer avec Windows » (`autostart on`), pas de persistance
+  automatique : après un redémarrage de Windows ou de DWM, relancer
+  `on`/`apply` en administrateur, ou rouvrir l'interface et réactiver (invite
+  UAC). Avec la tâche, le réglage est réappliqué au logon ; non testé par un
+  redémarrage réel de Windows (tâche validée par `schtasks /Run`, résultat 0,
+  et XML contrôlé : `HighestAvailable`, `InteractiveToken`, démarrage sur
+  batterie autorisé, action `WindowShadowTuner.exe resume`). La tâche pointe le
+  chemin absolu actuel de `WindowShadowTuner.exe` : si le dossier du projet
+  est déplacé, elle est signalée « périmée » par `autostart status` et par
+  l'interface (interrupteur inactif) ; relancer `autostart on` (ou
+  l'interrupteur) la réenregistre. Une tâche désactivée dans le Planificateur
+  est aussi signalée et réactivée en réenregistrant. Elle est liée au compte
+  utilisateur courant.
+- Le dossier `%ProgramData%\WindowShadowTuner` (créé à la première injection)
+  et sa copie du payload restent sur le disque après `off` ; ils peuvent être
+  supprimés à la main quand aucun payload n'est actif. Si le dossier existe
+  déjà, son propriétaire (Administrateurs, SYSTEM ou utilisateur courant) et
+  l'absence de lien/jonction sont vérifiés avant tout dépôt.
+- La section partagée, l'événement de réveil et le mutex de publication sont
+  en `Local\` avec une DACL `Everyone` : tout processus de la session peut
+  lire/modifier la requête, signaler l'événement ou prendre le mutex pendant
+  que le payload tourne (réglage purement cosmétique).
+- Auto-contrôles : `WindowShadowTuner.exe selfcheck` couvre l'analyse des
+  arguments, les bornes, la normalisation, la langue, `PsSingleQuote` et la
+  lecture du XML de tâche ; `tools\selfcheck.cmd` couvre le hook et les
+  échelles (il refuse si un payload tourne). Ni l'injection réelle ni la
+  création de la tâche via PowerShell ne sont couvertes automatiquement
+  (testées à la main).
+- Mise à l'échelle seulement ; pas de décalage directionnel, pas d'ombres
+  dynamiques selon la position de la fenêtre, pas de réglage par application.
+- Interface graphique : pas d'icône de zone de notification ni de fermeture
+  vers le tray ; l'interface ne se relance pas au logon (seule la tâche
+  planifiée réapplique le réglage). Fermer l'interface n'arrête pas le payload.
+- Le chemin « interface → CLI élevé (`runas`) » a été exercé pour
+  l'interrupteur « Démarrer avec Windows » (création de la tâche après UAC),
+  mais pas pour l'activation du réglage quand le payload est absent (le payload
+  était déjà chargé pendant les tests de l'interface) ; le CLI `on` élevé, lui,
+  a été validé.
+- Multilingue : français et anglais pour l'interface et le CLI, réglage
+  `Language` (0 auto, 1 fr, 2 en) dans HKCU ; les segments de l'interface et
+  `language fr|en|auto` pilotent le même réglage. En mode auto, la langue est
+  choisie d'après la langue d'affichage de Windows (testé sur un Windows en
+  français) ; l'anglais forcé a été testé (interface et CLI). Les messages de
+  diagnostic techniques du payload (`uDWM.dll: unsupported build…`,
+  `MinHook: …`) restent en anglais ; le README n'est qu'en français.
+- L'injection de DLL peut être signalée par un antivirus/EDR.
+- Pendant chaque application, « Afficher les ombres sous les fenêtres » est
+  brièvement désactivé puis réactivé (≈ 100 ms) pour forcer la reconstruction
+  des ombres ; si le processus mourait exactement pendant cette bascule, le
+  réglage pourrait rester désactivé (il suffit de le réactiver dans les
+  options de performances).
+
+## Fichiers
+
+```
+build.cmd                                    compilation (CLI, GUI, payload)
+src\WindowShadowShared.h                     état partagé, constantes uDWM (source unique)
+src\AppCommon.h                              aides partagées CLI/interface (HKCU, langue, tâche, section)
+src\payload\WindowShadowTunerPayload.cpp     DLL injectée (hook uDWM)
+src\injector\WindowShadowTuner.cpp           CLI (réglage, injection, statut, reload, selfcheck)
+src\gui\WindowShadowTunerGui.cpp             interface graphique Win32/GDI+
+src\WindowShadowTuner.rc / .ico              icône de l'interface
+assets\appicon.png                           source 1024 px de l'icône
+tools\make_icon.py                           régénère l'icône (Pillow)
+tools\selfcheck.cpp / tools\selfcheck.cmd    auto-vérification du hook
+tools\resolve-symbol.cpp                     résolution PDB/RVA/prologue (DbgHelp)
+third_party\minhook\                         MinHook 1.3.3 (BSD 2-Clause)
+LICENSE                                      GPL-3.0
+```
+
+## Licence
+
+Copyright © 2026 Jean-Cyril Poiraud <jclgms@gmail.com>.
+
+GPL-3.0-or-later (`LICENSE`). La logique d'accroche de
+`CWindowBorder::GetShadowParameters`, de mise à l'échelle des rayons/opacités et
+de rafraîchissement par bascule `SPI_SETDROPSHADOW` est adaptée du mod Windhawk
+« Windows Shadows Tuner » de HaVeN80
+(https://github.com/ramensoftware/windhawk-mods, GPL-3.0). MinHook est
+distribué sous BSD 2-Clause (`third_party\minhook\LICENSE.txt`).
