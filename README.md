@@ -166,24 +166,33 @@ appliquée.
    l'utilisateur courant, et ce ne doit pas être un lien ou une jonction ;
    sinon le dépôt échoue (erreur 5).
 3. Le payload charge `uDWM.dll`, vérifie que le build correspond exactement
-   (horodatage, `SizeOfImage`, prologue de la fonction) puis installe un hook
-   MinHook sur `CWindowBorder::GetShadowParameters`. Le hook multiplie
-   `radius1`/`radius2` par l'échelle de taille et `alpha1`/`alpha2` par
-   l'échelle d'intensité (bornés à 1).
+   (horodatage, `SizeOfImage`, prologues des deux fonctions) puis installe
+   deux hooks MinHook :
+   - `CWindowBorder::GetShadowParameters` : multiplie `radius1`/`radius2` par
+     l'échelle de taille et `alpha1`/`alpha2` par l'échelle d'intensité
+     (bornés à 1) ;
+   - `CWindowBorder::CCachedBorderBrush::GetBorderBrush` : DWM met les pinceaux
+     de bordure en cache par rayon, DPI, couleur et styles, sans inclure les
+     paramètres d'ombre. Pour éviter qu'un pinceau déjà en cache (notamment
+     pour les barres de titre sombres) ne soit resservi avec d'anciennes
+     valeurs, le hook glisse dans les bits de mantisse de la couleur une clé
+     de 15 bits propre au réglage (écart visuel négligeable). Chaque réglage a
+     ainsi sa propre entrée de cache ; à 100 %/100 % ou désactivé, la clé est
+     nulle et la couleur d'origine est transmise telle quelle.
 4. Pour appliquer le réglage aux fenêtres existantes, le payload bascule
-   rapidement `SPI_SETDROPSHADOW` (FALSE puis TRUE après 100 ms, sans
-   `fWinIni`, donc sans écrire dans le profil) : DWM reconstruit ses ombres en
-   cache et rappelle la fonction accrochée. Le mod d'origine utilise la même
-   astuce.
+   `SPI_SETDROPSHADOW` (FALSE puis TRUE après 300 ms, sans `fWinIni`, donc
+   sans écrire dans le profil) : DWM reconstruit ses ombres et redemande ses
+   pinceaux, qui retombent sur la clé du réglage courant. Le mod d'origine
+   utilise la même bascule.
 5. Le payload répond dans la section (état prêt, séquence appliquée, message
    ou motif de refus). Entre deux réglages il est endormi
    (`WaitForSingleObject` sur l'événement) : aucun réveil périodique dans
    `dwm.exe`. À chaque réveil il applique les échelles, publie `appliedSeq`,
-   puis lance la reconstruction des ombres (≈ 100 ms) **après** l'acquittement.
+   puis lance la reconstruction des ombres (≈ 300 ms) **après** l'acquittement.
    Repli si l'événement est absent : interrogation toutes les 100 ms.
-6. `off` met `enabled = 0` : le hook laisse passer les valeurs d'origine et
-   DWM reconstruit les ombres normales. Les hooks restent posés jusqu'au
-   redémarrage de DWM, sans effet.
+6. `off` met `enabled = 0` : le hook laisse passer les valeurs d'origine, la
+   clé de cache redevient nulle et DWM reconstruit les ombres normales. Les
+   hooks restent posés jusqu'au redémarrage de DWM, sans effet.
 7. L'interface graphique lit les mêmes valeurs HKCU et ouvre la section en
    lecture/écriture : quand le payload est prêt (`ready = 1`), elle publie
    directement les requêtes (interrupteur, −/+, désactivation) sans élévation.
@@ -211,7 +220,7 @@ appliquée.
    distinguent une tâche activée, désactivée, périmée (autre chemin) ou absente.
 9. Optimisations : le payload ne se réveille plus 10 fois par seconde dans
    `dwm.exe` (aucun réveil au repos, réveil par événement) ; une requête est
-   acquittée avant les ≈ 100 ms de reconstruction des ombres, donc les clics
+   acquittée avant les ≈ 300 ms de reconstruction des ombres, donc les clics
    −/+ de l'interface ne bloquent plus pendant cette reconstruction ;
    l'interface ne lance plus de processus pour suivre l'état de la tâche
    planifiée (lecture directe du XML local) ; CLI et interface sondent les
@@ -260,13 +269,18 @@ tools\selfcheck.cmd
 ```
 
 Le test charge `uDWM.dll` et le payload dans son propre processus, vérifie que
-`uDWM.dll` correspond aux constantes partagées de `WindowShadowShared.h`, crée
-la section et l'événement de réveil, pilote la section comme le CLI (en
-signalant l'événement à chaque requête) et appelle `GetShadowParameters` pour
-vérifier les valeurs mises à l'échelle (50 %/120 %, désactivé, 0 %/50 %,
-300 %/150 % avec opacités bornées à 1). Il refuse de s'exécuter si un payload
-tourne déjà dans la session (section déjà créée). Comme le payload réel, il
-bascule brièvement le réglage système des ombres le temps du test.
+`uDWM.dll` correspond aux constantes partagées de `WindowShadowShared.h`
+(horodatage, taille d'image et prologues de `GetShadowParameters` et
+`GetBorderBrush`), contrôle la clé de cache (nulle pour l'ombre d'origine,
+unique sur 15 bits pour tous les réglages) et la couleur codée (distincte de
+l'entrée, écart visuel négligeable, entrée jamais modifiée), crée la section et
+l'événement de réveil, pilote la section comme le CLI (en signalant
+l'événement à chaque requête) et appelle `GetShadowParameters` pour vérifier
+les valeurs mises à l'échelle (50 %/120 %, désactivé, 0 %/50 %, 300 %/150 %
+avec opacités bornées à 1). Il refuse de s'exécuter si un payload tourne déjà
+dans la session (section déjà créée). Comme le payload réel, il bascule
+brièvement le réglage système des ombres le temps du test, puis attend la fin
+de cette bascule avant de quitter pour ne pas laisser les ombres coupées.
 
 Le CLI a son propre auto-contrôle, sans toucher à `dwm.exe` ni au registre :
 
@@ -292,6 +306,8 @@ utilisées par le payload, l'interface et les auto-tests) :
 | `SizeOfImage` | `0x150000` |
 | RVA `CWindowBorder::GetShadowParameters` | `0x1723C` |
 | Prologue attendu (24 octets) | `4C 8B 54 24 28 33 C0 4C 8B 5C 24 30 41 89 00 41 89 01 41 89 02 41 89 03` |
+| RVA `CWindowBorder::CCachedBorderBrush::GetBorderBrush` | `0x1B590` |
+| Prologue attendu (24 octets) | `48 8B C4 48 89 58 08 48 89 70 10 48 89 78 18 55 41 54 41 55 41 56 41 57` |
 
 Si `uDWM.dll` ne correspond pas exactement (mise à jour Windows, autre build),
 le payload **refuse de s'accrocher** (aucun crash) et le CLI affiche par exemple
@@ -312,6 +328,7 @@ le payload **refuse de s'accrocher** (aucun crash) et le CLI affiche par exemple
 
    ```powershell
    .\build\resolve-symbol.exe C:\Windows\System32\uDWM.dll "$env:TEMP\sym" GetShadowParameters
+   .\build\resolve-symbol.exe C:\Windows\System32\uDWM.dll "$env:TEMP\sym" GetBorderBrush
    ```
 
 3. Télécharger le PDB à l'emplacement attendu
@@ -324,13 +341,16 @@ le payload **refuse de s'accrocher** (aucun crash) et le CLI affiche par exemple
    Invoke-WebRequest "https://msdl.microsoft.com/download/symbols/uDWM.pdb/$key/uDWM.pdb" -OutFile "$dir\uDWM.pdb"
    ```
 
-4. Relancer la commande de l'étape 2 : elle imprime la RVA et les 24 premiers
-   octets (prologue) de `CWindowBorder::GetShadowParameters`.
+4. Relancer les deux commandes de l'étape 2 : elles impriment la RVA et les
+   24 premiers octets (prologue) de `CWindowBorder::GetShadowParameters` et de
+   `CWindowBorder::CCachedBorderBrush::GetBorderBrush`.
 5. Reporter `kUdwmTimeDateStamp`, `kUdwmSizeOfImage`,
-   `kUdwmGetShadowParametersRva`, `kUdwmExpectedPrologue` et `kUdwmVersion`
-   dans `src\WindowShadowShared.h` (seul fichier à modifier : payload, interface
-   et auto-tests les lisent), puis recompiler (`build.cmd`), lancer
-   `tools\selfcheck.cmd` (payload non chargé) et `WindowShadowTuner.exe selfcheck`.
+   `kUdwmGetShadowParametersRva`, `kUdwmExpectedPrologue`,
+   `kUdwmGetBorderBrushRva`, `kUdwmExpectedBorderBrushPrologue` et
+   `kUdwmVersion` dans `src\WindowShadowShared.h` (seul fichier à modifier :
+   payload, interface et auto-tests les lisent), puis recompiler
+   (`build.cmd`), lancer `tools\selfcheck.cmd` (payload non chargé) et
+   `WindowShadowTuner.exe selfcheck`.
 
 ## Limites et risques
 
@@ -342,9 +362,13 @@ le payload **refuse de s'accrocher** (aucun crash) et le CLI affiche par exemple
   build 26300.10253, uDWM 10.0.26100.9949) : injection élevée réussie depuis
   la copie `%ProgramData%\WindowShadowTuner` (une première tentative avait
   échoué : `dwm.exe`, compte `DWM-1`, n'a pas accès à `C:\Perso`), hooks
-  installés, `150 %/150 %` puis `70 %/80 %` appliqués, `off`/`on` sans
-  élévation confirmés, `dwm.exe` toujours répondant. Le rendu visuel exact
-  (amplitude de l'ombre à l'écran) n'a pas été mesuré au pixel près.
+  installés, `150 %/150 %`, `70 %/80 %`, `off`/`on` sans élévation confirmés,
+  `dwm.exe` toujours répondant. Le rendu a été mesuré au pixel près sur fond
+  sombre (profil de luminance sous une fenêtre à barre de titre sombre) :
+  les clics −/+ de l'interface et les commandes `apply`/`off` modifient
+  visiblement l'ombre (intensité 0 % : plus d'ombre ; 50 % : ombre affaiblie ;
+  100 % : ombre d'origine ; 300 %/150 % : ombre nettement plus marquée et plus
+  large).
 - Sans la tâche « Démarrer avec Windows » (`autostart on`), pas de persistance
   automatique : après un redémarrage de Windows ou de DWM, relancer
   `on`/`apply` en administrateur, ou rouvrir l'interface et réactiver (invite
@@ -369,8 +393,9 @@ le payload **refuse de s'accrocher** (aucun crash) et le CLI affiche par exemple
   que le payload tourne (réglage purement cosmétique).
 - Auto-contrôles : `WindowShadowTuner.exe selfcheck` couvre l'analyse des
   arguments, les bornes, la normalisation, la langue, `PsSingleQuote` et la
-  lecture du XML de tâche ; `tools\selfcheck.cmd` couvre le hook et les
-  échelles (il refuse si un payload tourne). Ni l'injection réelle ni la
+  lecture du XML de tâche ; `tools\selfcheck.cmd` couvre les deux hooks, les
+  échelles, la clé de cache et la couleur codée (il refuse si un payload
+  tourne). Ni l'injection réelle ni la
   création de la tâche via PowerShell ne sont couvertes automatiquement
   (testées à la main).
 - Mise à l'échelle seulement ; pas de décalage directionnel, pas d'ombres
@@ -392,10 +417,16 @@ le payload **refuse de s'accrocher** (aucun crash) et le CLI affiche par exemple
   `MinHook: …`) restent en anglais ; le README n'est qu'en français.
 - L'injection de DLL peut être signalée par un antivirus/EDR.
 - Pendant chaque application, « Afficher les ombres sous les fenêtres » est
-  brièvement désactivé puis réactivé (≈ 100 ms) pour forcer la reconstruction
+  brièvement désactivé puis réactivé (≈ 300 ms) pour forcer la reconstruction
   des ombres ; si le processus mourait exactement pendant cette bascule, le
   réglage pourrait rester désactivé (il suffit de le réactiver dans les
-  options de performances).
+  options de performances). La bascule est aussi faite par l'auto-test
+  `tools\selfcheck.cmd`, qui attend sa fin avant de quitter.
+- Le contournement du cache DWM repose sur `CCachedBorderBrush::GetBorderBrush`
+  et sur le fait que la couleur fait partie de la clé de cache (vérifié par
+  désassemblage sur l'uDWM ciblée, et protégé par la vérification de prologue).
+  Si une future mise à jour Windows change cette fonction, le payload refuse
+  de s'accrocher au lieu de produire un rendu incohérent.
 
 ## Fichiers
 

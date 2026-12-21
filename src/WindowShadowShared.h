@@ -13,6 +13,10 @@
 
 #include <windows.h>
 
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+
 namespace wst {
 
 constexpr wchar_t kSharedName[] = L"Local\\WindowShadowTunerShared";
@@ -45,6 +49,80 @@ constexpr BYTE kUdwmExpectedPrologue[] = {
     0x89, 0x01, 0x41, 0x89, 0x02, 0x41, 0x89, 0x03,
 };
 
+// CWindowBorder::CCachedBorderBrush::GetBorderBrush(float radius, int dpi,
+//     const D3DCOLORVALUE& color, BorderStyle, ShadowStyle,
+//     std::shared_ptr<CCachedBorderBrush>* output)
+// DWM met les pinceaux de bordure en cache par (rayon, dpi, couleur, styles).
+constexpr DWORD kUdwmGetBorderBrushRva = 0x1B590;
+constexpr BYTE kUdwmExpectedBorderBrushPrologue[] = {
+    0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x08, 0x48,
+    0x89, 0x70, 0x10, 0x48, 0x89, 0x78, 0x18, 0x55,
+    0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57,
+};
+
+// ---------------------------------------------------------------------------
+// Clé de cache des ombres adaptées
+// ---------------------------------------------------------------------------
+// Les paramètres d'ombre renvoyés par GetShadowParameters ne font pas partie
+// de la clé du cache des pinceaux de bordure : réutiliser la couleur d'origine
+// peut donc ressortir un pinceau construit avec d'anciens paramètres (DWM ne
+// vide pas toujours ce cache pour les barres de titre sombres). On glisse une
+// clé de 15 bits propre au réglage dans les bits de mantisse de la couleur,
+// sans effet visible, pour forcer une entrée de cache distincte. Clé 0
+// (désactivé ou 100 %/100 %) : couleur inchangée, ombres d'origine.
+inline unsigned ShadowCacheKey(bool enabled, DWORD intensity, DWORD size) {
+    if (!enabled) {
+        return 0;
+    }
+    intensity = std::clamp(intensity, kIntensityMin, kIntensityMax);
+    size = std::clamp(size, kSizeMin, kSizeMax);
+    if (intensity == kDefaultIntensity && size == kDefaultSize) {
+        return 0;
+    }
+    // 301 valeurs d'intensité × 101 de taille = 30401 < 2^15.
+    return 1u + intensity * (kSizeMax - kSizeMin + 1u) + (size - kSizeMin);
+}
+
+inline void SetStableColorBits(float* value, unsigned part,
+                               unsigned payloadBits) {
+    constexpr uint32_t kExponentMask = 0x7F800000u;
+    // 2^-20 : flottant normal, jamais confondu avec 0 même avec FTZ/DAZ.
+    constexpr uint32_t kNormalCarrier = 0x35800000u;
+    const uint32_t payloadMask = (1u << payloadBits) - 1u;
+    uint32_t bits;
+    std::memcpy(&bits, value, sizeof(bits));
+    const uint32_t exponent = bits & kExponentMask;
+    if (exponent == 0 || exponent == kExponentMask) {
+        bits = kNormalCarrier;
+    }
+    bits = (bits & ~payloadMask) | (part & payloadMask);
+    std::memcpy(value, &bits, sizeof(bits));
+}
+
+// out reçoit la couleur (r, g, b, a) à passer à GetBorderBrush. Pour une clé
+// non nulle, out diffère toujours de in (sinon le pinceau d'origine serait
+// resservi) ; in n'est jamais modifiée.
+inline void MakeKeyedShadowColor(const float in[4], float out[4],
+                                 unsigned key) {
+    std::memcpy(out, in, 4 * sizeof(float));
+    if (key == 0) {
+        return;
+    }
+    SetStableColorBits(&out[0], key, 12);
+    SetStableColorBits(&out[1], (key >> 12) & 0x7u, 3);
+    if (std::memcmp(in, out, 4 * sizeof(float)) != 0) {
+        return;
+    }
+    // Cas rare où les bits d'origine coïncident déjà avec la clé : modifier
+    // le bit de mantisse de b (ou remplacer une valeur spéciale).
+    uint32_t bits;
+    std::memcpy(&bits, &out[2], sizeof(bits));
+    const uint32_t exponent = bits & 0x7F800000u;
+    bits = (exponent != 0 && exponent != 0x7F800000u) ? (bits ^ 1u)
+                                                       : 0x35800001u;
+    std::memcpy(&out[2], &bits, sizeof(bits));
+}
+
 // Disposition commune au CLI, à l'interface et au payload (même architecture
 // x64).
 struct SharedState {
@@ -58,6 +136,11 @@ struct SharedState {
     // Réponse, écrite par le payload.
     volatile LONG ready;       // 0 = en cours, 1 = hooks installés, 2 = refusé
     volatile LONG appliedSeq;  // dernier requestSeq appliqué
+    // Écho de ce que le payload a réellement pris en compte (diagnostic/statut).
+    DWORD appliedEnabled;
+    DWORD appliedIntensity;
+    DWORD appliedSize;
+    DWORD refreshCount;        // nombre de bascules SPI_SETDROPSHADOW exécutées
     wchar_t message[240];      // état ou motif de refus
 };
 

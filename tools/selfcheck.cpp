@@ -110,13 +110,62 @@ int wmain(int argc, wchar_t** argv) {
         nt->OptionalHeader.SizeOfImage != wst::kUdwmSizeOfImage ||
         memcmp(udwmBase + wst::kUdwmGetShadowParametersRva,
                wst::kUdwmExpectedPrologue,
-               sizeof(wst::kUdwmExpectedPrologue)) != 0) {
+               sizeof(wst::kUdwmExpectedPrologue)) != 0 ||
+        memcmp(udwmBase + wst::kUdwmGetBorderBrushRva,
+               wst::kUdwmExpectedBorderBrushPrologue,
+               sizeof(wst::kUdwmExpectedBorderBrushPrologue)) != 0) {
         wprintf(L"uDWM.dll ne correspond pas aux constantes de "
                 L"WindowShadowShared.h : mettre à jour la cible.\n");
         return 1;
     }
     const auto fn = reinterpret_cast<GetShadowParameters_t>(
         reinterpret_cast<const BYTE*>(udwm) + wst::kUdwmGetShadowParametersRva);
+
+    // Clé de cache et couleur codée (logique pure, sans uDWM).
+    bool keysOk = true;
+    bool seen[1u << 15] = {};
+    for (DWORD intensity = wst::kIntensityMin; intensity <= wst::kIntensityMax;
+         ++intensity) {
+        for (DWORD size = wst::kSizeMin; size <= wst::kSizeMax; ++size) {
+            const unsigned key = wst::ShadowCacheKey(true, intensity, size);
+            const bool neutral = intensity == wst::kDefaultIntensity &&
+                                 size == wst::kDefaultSize;
+            if (neutral != (key == 0) || key > 0x7FFFu ||
+                (key != 0 && seen[key])) {
+                keysOk = false;
+            }
+            if (key != 0) {
+                seen[key] = true;
+            }
+        }
+    }
+    keysOk = keysOk && wst::ShadowCacheKey(false, 50, 130) == 0;
+    Check(keysOk, L"clé de cache : 0 pour l'ombre d'origine, unique sur 15 bits");
+
+    const float input[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    float out[4] = {};
+    const unsigned testKey = wst::ShadowCacheKey(true, 150, 120);
+    wst::MakeKeyedShadowColor(input, out, testKey);
+    Check(input[0] == 0.0f && input[1] == 0.0f && input[2] == 0.0f &&
+              input[3] == 1.0f && out[3] == 1.0f &&
+              memcmp(input, out, sizeof(out)) != 0,
+          L"couleur codée : clé non nulle -> couleur distincte, entrée intacte");
+    float same[4] = {};
+    wst::MakeKeyedShadowColor(input, same, 0);
+    Check(memcmp(input, same, sizeof(same)) == 0,
+          L"couleur codée : clé nulle -> couleur inchangée");
+    const float typical[4] = {0.2f, 0.3f, 0.4f, 1.0f};
+    float keyed[4] = {};
+    wst::MakeKeyedShadowColor(typical, keyed, testKey);
+    bool close = true;
+    for (int i = 0; i < 3; ++i) {
+        if (fabsf(keyed[i] - typical[i]) > 0.001f) {
+            close = false;
+        }
+    }
+    Check(close && typical[0] == 0.2f && keyed[3] == 1.0f &&
+              memcmp(typical, keyed, 3 * sizeof(float)) != 0,
+          L"couleur codée : écart visuel négligeable");
 
     SetLastError(0);
     HANDLE mapping = CreateFileMappingW(
@@ -204,6 +253,17 @@ int wmain(int argc, wchar_t** argv) {
           L"intensité 300 %, taille 150 % (opacités bornées à 1)");
     wprintf(L"    rayons %.3f / %.3f, opacités %.3f / %.3f\n", s.r1, s.r2,
             s.a1, s.a2);
+
+    // Le payload bascule SPI_SETDROPSHADOW dans son thread de travail, après
+    // l'acquittement : laisser la bascule se terminer avant de quitter, sinon
+    // le processus de test peut mourir pendant la phase « ombres coupées » et
+    // les laisser désactivées dans la session.
+    Sleep(700);
+    BOOL shadows = FALSE;
+    if (SystemParametersInfoW(SPI_GETDROPSHADOW, 0, &shadows, 0) && !shadows) {
+        SystemParametersInfoW(SPI_SETDROPSHADOW, 0,
+                              reinterpret_cast<PVOID>(TRUE), 0);
+    }
 
     if (g_failures == 0) {
         wprintf(L"Self-check OK\n");
