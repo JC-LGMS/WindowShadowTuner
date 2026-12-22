@@ -21,6 +21,9 @@ l'outil ne dépend d'aucun logiciel externe.
 - Taille et flou de l'ombre : **0 à 150 %** (100 % = origine ; à 0 %, les
   rayons sont nuls et l'ombre n'est plus dessinée).
 - Désactivation (`off`) : restaure immédiatement les ombres d'origine.
+- **Réinitialisation** (`reset` ou bouton **Réinitialiser**) : remet intensité
+  et taille/flou à 100 % (ombre d'origine) sans changer l'état
+  activé/désactivé.
 - Réglage appliqué aux fenêtres déjà ouvertes (bascule interne du réglage
   système, sans écriture dans le profil).
 - **Interface graphique native Win32/GDI+** reprenant les principes de
@@ -73,6 +76,9 @@ cd bin
   - Payload refusé (uDWM inconnue) : la fenêtre affiche le motif du refus.
 - **Intensité** (0 à 300 %) et **Taille et flou** (0 à 150 %) : boutons − / +,
   pas de 5, appliqués en direct au payload quand il est actif.
+- **Réinitialiser** (pied de fenêtre) : remet intensité et taille/flou à
+  100 % (ombre d'origine), sans changer l'état activé/désactivé ; appliqué en
+  direct si le payload est prêt, sans UAC.
 - **Thème** : `Auto` (suit Windows), `Clair`, `Sombre` — mémorisé dans
   `GuiTheme`, avec la couleur d'accentuation Windows.
 - **Langue** : `Auto` (suit la langue d'affichage de Windows), `FR`, `EN` —
@@ -98,8 +104,8 @@ cd bin
   GPL-3.0-or-later, copyright, lien cliquable vers le dépôt GitHub et vers la
   release si une version plus récente est trouvée, remerciements, statut de
   mise à jour, bouton « Vérifier les mises à jour » grisé pendant la
-  vérification et bouton **Fermer** accentué, fenêtre 480 × 470) et numéro de
-  version centré (`vX.Y.Z`).
+  vérification et bouton **Fermer** accentué, fenêtre 480 × 470), bouton
+  **Réinitialiser** à droite et numéro de version centré (`vX.Y.Z`).
 - Fermer la fenêtre quitte l'interface ; le payload continue de régler les
   ombres dans `dwm.exe`. Une deuxième exécution de l'interface ramène la
   fenêtre existante au premier plan. Les modifications faites par le CLI
@@ -111,9 +117,11 @@ cd bin
 cd bin
 
 .\WindowShadowTuner.exe status
+.\WindowShadowTuner.exe status --json             # même état en JSON (clés stables en anglais)
 .\WindowShadowTuner.exe apply --size 120            # taille/flou à 120 %, intensité inchangée
 .\WindowShadowTuner.exe apply --intensity 80        # intensité à 80 %
 .\WindowShadowTuner.exe apply --size 110 --intensity=90
+.\WindowShadowTuner.exe reset                       # intensité et taille/flou à 100 % (état inchangé)
 .\WindowShadowTuner.exe on                          # réapplique le réglage enregistré
 .\WindowShadowTuner.exe off                         # restaure les ombres d'origine
 .\WindowShadowTuner.exe resume                      # réapplique le réglage s'il est activé, sans le modifier (tâche d'ouverture de session)
@@ -166,6 +174,17 @@ cd bin
 - Les réglages (`Enabled`, `Intensity`, `Size`) sont enregistrés dans
   `HKCU\Software\WindowShadowTuner`. `apply` active le réglage ; `apply` sans
   option équivaut à `on`.
+- `reset` remet `Intensity` et `Size` à 100 % (ombre d'origine) sans changer
+  `Enabled` : si le réglage est activé, il est réappliqué (même chemin que
+  `apply`, donc UAC seulement si le payload est absent) ; s'il est désactivé,
+  seules les valeurs par défaut sont enregistrées, sans UAC.
+- `status --json` écrit un objet JSON (UTF-8) à clés stables en anglais :
+  `version`, `enabled`, `intensity`, `size`, `autostart`
+  (`enabled`/`disabled`/`stale`/`absent`), `udwmVersion` et `payload`
+  (`present`, `state` parmi `absent`/`initializing`/`refused`/`ready`, puis
+  `message`, `outdated`, `applied`, `appliedEnabled`, `appliedIntensity`,
+  `appliedSize`, `requestSeq`, `appliedSeq`, `pending` quand le payload est
+  prêt). Le code de sortie reste 0 ; une option inconnue renvoie 2.
 - **L'injection dans `dwm.exe` exige les droits administrateur**
   (`SeDebugPrivilege`). Au premier `on`/`apply`, ouvrez un terminal
   « Exécuter en tant qu'administrateur ». Si l'élévation manque, le réglage est
@@ -274,8 +293,9 @@ appliquée.
    `dwm.exe` de la session (déjà élevé, donc sans UAC) et applique le réglage.
    `autostart off` supprime la tâche via `schtasks /Delete` ; `autostart status`
    et l'interface lisent le XML interne de la tâche
-   (`%SystemRoot%\System32\Tasks\WindowShadowTuner`, repli `schtasks /Query`) et
-   distinguent une tâche activée, désactivée, périmée (autre chemin) ou absente.
+   (`%SystemRoot%\System32\Tasks\WindowShadowTuner`, repli
+   `schtasks /Query /TN … /XML` analysé par le même parseur) et distinguent une
+   tâche activée, désactivée, périmée (autre chemin) ou absente.
 9. Optimisations : le payload ne se réveille plus 10 fois par seconde dans
    `dwm.exe` (aucun réveil au repos, réveil par événement) ; l'interface fait
    la bascule `SPI_SETDROPSHADOW` (≈ 300 ms) dans un thread de fond, donc les
@@ -362,10 +382,34 @@ taille/flou, la normalisation de la configuration, la résolution de langue
 (`fr`, `en`, mode invalide), l'analyse du thème (`auto`, `light`, `dark`,
 `clair`, `sombre`, invalide), l'échappement PowerShell (`PsSingleQuote`), la
 lecture du XML d'une tâche planifiée (activée, désactivée, périmée, absente,
-entités XML), la version générée non vide, la comparaison de versions et
+entités XML), les clés JSON de l'état de tâche, l'échappement JSON
+(`JsonEscape`), le décodage de la sortie console (UTF-8 avec BOM, ASCII,
+repli OEM), la version générée non vide, la comparaison de versions et
 l'extraction du `tag_name` de release GitHub. Un test de fumée CLI hors réseau
-(`tests\smoke-cli.ps1`) vérifie `version`, `help`, `about`, `selfcheck` et le
-code 2 d'une commande inconnue ; il est exécuté par la CI.
+(`tests\smoke-cli.ps1`) vérifie `version`, `help` (dont `reset` et
+`--json`), `about`, `selfcheck`, `status --json` (JSON valide et champs
+attendus) et le code 2 d'une commande ou d'une option inconnue ; il est
+exécuté par la CI.
+
+### Test de fumée de l'interface (manuel)
+
+L'interface ne peut pas être testée en CI (bureau interactif requis). Sur un
+poste Windows avec session graphique, interface fermée au préalable :
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\smoke-gui.ps1
+```
+
+Le script lance `WindowShadowTunerGui.exe`, vérifie la fenêtre principale et
+les contrôles importants (interrupteur, bouton **À propos**, bouton
+**Réinitialiser**), ouvre le panneau **À propos** par clic, vérifie son titre,
+le ferme, puis ferme l'interface et contrôle que le processus se termine. Il
+refuse de s'exécuter si l'interface est déjà ouverte et n'arrête aucun
+processus existant ; il ne modifie ni le réglage des ombres, ni le thème, ni
+la langue, ni la tâche planifiée (seule la position de fenêtre courante est
+réenregistrée à la fermeture). Le contrôle visuel du thème, du DPI et du
+comportement du bouton **Réinitialiser** (passage à 100 %/100 % en direct)
+reste manuel.
 
 ## Compatibilité
 
@@ -524,7 +568,8 @@ assets\appicon.png                           source 1024 px de l'icône
 tools\make_icon.py                           régénère l'icône (Pillow)
 tools\selfcheck.cpp / tools\selfcheck.cmd    auto-vérification du hook (--logic-only, skip code 3 si uDWM diffère)
 tools\resolve-symbol.cpp                     résolution PDB/RVA/prologue (DbgHelp)
-tests\smoke-cli.ps1                          test de fumée CLI hors réseau
+tests\smoke-cli.ps1                          test de fumée CLI hors réseau (CI)
+tests\smoke-gui.ps1                          test de fumée de l'interface (manuel, hors CI)
 third_party\minhook\                         MinHook 1.3.3 (BSD 2-Clause)
 LICENSE                                      GPL-3.0
 AGENTS.md                                    consignes du projet (français uniquement)

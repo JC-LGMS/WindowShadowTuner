@@ -134,6 +134,62 @@ const wchar_t* ThemeToken(int mode) {
     return mode == 1 ? L"light" : mode == 2 ? L"dark" : L"auto";
 }
 
+const wchar_t* TaskStateKey(TaskState state) {
+    switch (state) {
+    case TaskState::Enabled:
+        return L"enabled";
+    case TaskState::Disabled:
+        return L"disabled";
+    case TaskState::StalePath:
+        return L"stale";
+    case TaskState::Missing:
+    default:
+        return L"absent";
+    }
+}
+
+// Échappe une chaîne pour une valeur JSON entre guillemets (UTF-8 en sortie).
+std::wstring JsonEscape(const std::wstring& text) {
+    std::wstring out;
+    out.reserve(text.size() + 8);
+    for (const wchar_t c : text) {
+        switch (c) {
+        case L'"':
+            out += L"\\\"";
+            break;
+        case L'\\':
+            out += L"\\\\";
+            break;
+        case L'\b':
+            out += L"\\b";
+            break;
+        case L'\f':
+            out += L"\\f";
+            break;
+        case L'\n':
+            out += L"\\n";
+            break;
+        case L'\r':
+            out += L"\\r";
+            break;
+        case L'\t':
+            out += L"\\t";
+            break;
+        default:
+            if (c < 0x20) {
+                wchar_t escaped[8];
+                swprintf(escaped, 8, L"\\u%04x",
+                         static_cast<unsigned int>(c));
+                out += escaped;
+            } else {
+                out += c;
+            }
+            break;
+        }
+    }
+    return out;
+}
+
 // ---------------------------------------------------------------------------
 // Section partagée avec le payload
 // ---------------------------------------------------------------------------
@@ -624,6 +680,20 @@ int CmdOff() {
     return 0;
 }
 
+int CmdReset() {
+    // Valeurs neutres (100 % / 100 % = ombre d'origine), sans changer l'état
+    // activé/désactivé : un réglage désactivé ne déclenche donc pas d'UAC.
+    if (ReadDword(L"Enabled", 0) != 0) {
+        return CmdEnable(true, wst::kDefaultIntensity, true, wst::kDefaultSize);
+    }
+    if (!SaveSettings(0, wst::kDefaultIntensity, wst::kDefaultSize)) {
+        wprintf(T(L"Impossible d'enregistrer le réglage dans HKCU.\n",
+                  L"Unable to save the setting in HKCU.\n"));
+        return 2;
+    }
+    return CmdOff();
+}
+
 int CmdResume() {
     // Utilisé par la tâche planifiée d'ouverture de session : réapplique le
     // réglage enregistré sans le modifier, et seulement s'il est activé.
@@ -798,6 +868,26 @@ int RunCliSelfCheck() {
               TaskState::Enabled,
           L"XML de tâche : entités XML décodées",
           L"task XML: XML entities decoded");
+    check(wcscmp(TaskStateKey(TaskState::Enabled), L"enabled") == 0 &&
+              wcscmp(TaskStateKey(TaskState::Disabled), L"disabled") == 0 &&
+              wcscmp(TaskStateKey(TaskState::StalePath), L"stale") == 0 &&
+              wcscmp(TaskStateKey(TaskState::Missing), L"absent") == 0,
+          L"clés JSON de l'état de la tâche",
+          L"task state JSON keys");
+
+    std::wstring jsonInput = L"a\"b\\c\n\t";
+    jsonInput.push_back(1);
+    check(JsonEscape(jsonInput) == L"a\\\"b\\\\c\\n\\t\\u0001",
+          L"JsonEscape (guillemets, antislash, contrôles)",
+          L"JsonEscape (quotes, backslash, controls)");
+    const std::string utf8Bom =
+        std::string("\xEF\xBB\xBF") + "Caf\xC3\xA9";
+    check(DecodeConsoleText(utf8Bom) == L"Caf\u00E9",
+          L"DecodeConsoleText (UTF-8 avec BOM)",
+          L"DecodeConsoleText (UTF-8 with BOM)");
+    check(DecodeConsoleText("plain ASCII") == L"plain ASCII",
+          L"DecodeConsoleText (ASCII)",
+          L"DecodeConsoleText (ASCII)");
 
     if (failures == 0) {
         wprintf(T(L"Self-check OK\n", L"Self-check OK\n"));
@@ -1096,10 +1186,80 @@ int CmdAutostart(const wchar_t* action) {
     return 0;
 }
 
-int CmdStatus() {
+int CmdStatus(bool json) {
     const DWORD enabled = ReadDword(L"Enabled", 0) ? 1 : 0;
     const DWORD intensity = ReadDword(L"Intensity", wst::kDefaultIntensity);
     const DWORD size = ReadDword(L"Size", wst::kDefaultSize);
+    const TaskState task = QueryTaskState();
+
+    bool present = false;
+    LONG ready = 0;
+    bool outdated = false;
+    bool sharedEnabled = false;
+    DWORD sharedIntensity = wst::kDefaultIntensity;
+    DWORD sharedSize = wst::kDefaultSize;
+    LONG requestSeq = 0;
+    LONG appliedSeq = 0;
+    std::wstring message;
+    {
+        Mapping map;
+        if (OpenMapping(false, map)) {
+            present = true;
+            ready = ReadReady(map.shared);
+            const size_t messageLen =
+                wcsnlen(map.shared->message, ARRAYSIZE(map.shared->message));
+            message.assign(map.shared->message, messageLen);
+            if (ready == 1) {
+                outdated = PayloadBinaryDiffers();
+                wst::UnpackRequest(wst::ReadRequest(map.shared), &sharedEnabled,
+                                   &sharedIntensity, &sharedSize);
+                requestSeq = ReadRequestSeq(map.shared);
+                appliedSeq = ReadAppliedSeq(map.shared);
+            }
+        }
+    }
+    const bool readyOk = present && ready != 0 && ready != 2;
+
+    if (json) {
+        const std::wstring escapedMessage = JsonEscape(message);
+        wprintf(L"{\n");
+        wprintf(L"  \"version\": \"%s\",\n",
+                JsonEscape(WST_VERSION_WSTRING).c_str());
+        wprintf(L"  \"enabled\": %s,\n", enabled ? L"true" : L"false");
+        wprintf(L"  \"intensity\": %lu,\n", intensity);
+        wprintf(L"  \"size\": %lu,\n", size);
+        wprintf(L"  \"autostart\": \"%s\",\n", TaskStateKey(task));
+        wprintf(L"  \"udwmVersion\": \"%s\",\n", wst::kUdwmVersion);
+        wprintf(L"  \"payload\": {\n");
+        wprintf(L"    \"present\": %s,\n", present ? L"true" : L"false");
+        if (!present) {
+            wprintf(L"    \"state\": \"absent\"\n");
+        } else if (ready == 0) {
+            wprintf(L"    \"state\": \"initializing\",\n");
+            wprintf(L"    \"message\": \"%s\"\n", escapedMessage.c_str());
+        } else if (ready == 2) {
+            wprintf(L"    \"state\": \"refused\",\n");
+            wprintf(L"    \"message\": \"%s\"\n", escapedMessage.c_str());
+        } else {
+            const bool pending = requestSeq != appliedSeq;
+            wprintf(L"    \"state\": \"ready\",\n");
+            wprintf(L"    \"message\": \"%s\",\n", escapedMessage.c_str());
+            wprintf(L"    \"outdated\": %s,\n",
+                    outdated ? L"true" : L"false");
+            wprintf(L"    \"applied\": %s,\n",
+                    (readyOk && !pending) ? L"true" : L"false");
+            wprintf(L"    \"appliedEnabled\": %s,\n",
+                    sharedEnabled ? L"true" : L"false");
+            wprintf(L"    \"appliedIntensity\": %lu,\n", sharedIntensity);
+            wprintf(L"    \"appliedSize\": %lu,\n", sharedSize);
+            wprintf(L"    \"requestSeq\": %ld,\n", requestSeq);
+            wprintf(L"    \"appliedSeq\": %ld,\n", appliedSeq);
+            wprintf(L"    \"pending\": %s\n", pending ? L"true" : L"false");
+        }
+        wprintf(L"  }\n");
+        wprintf(L"}\n");
+        return 0;
+    }
 
     if (g_english) {
         wprintf(L"Saved setting      : %s\n",
@@ -1110,7 +1270,7 @@ int CmdStatus() {
         wprintf(L"Size and blur      : %lu %% (0 to 150, 100 = original "
                 L"shadow)\n",
                 size);
-        wprintf(L"Start with Windows : %s\n", TaskStateText(QueryTaskState()));
+        wprintf(L"Start with Windows : %s\n", TaskStateText(task));
         wprintf(L"Version            : %s\n", WST_VERSION_WSTRING);
     } else {
         wprintf(L"Réglage enregistré : %s\n",
@@ -1121,12 +1281,11 @@ int CmdStatus() {
         wprintf(L"Taille et flou     : %lu %% (0 à 150, 100 = ombre "
                 L"d'origine)\n",
                 size);
-        wprintf(L"Démarrage Windows  : %s\n", TaskStateText(QueryTaskState()));
+        wprintf(L"Démarrage Windows  : %s\n", TaskStateText(task));
         wprintf(L"Version            : %s\n", WST_VERSION_WSTRING);
     }
 
-    Mapping map;
-    if (!OpenMapping(false, map)) {
+    if (!present) {
         wprintf(T(L"Payload dans dwm   : absent (exécutez « on » ou « apply » "
                   L"pour l'injecter)\n",
                   L"Payload in dwm     : absent (run \"on\" or \"apply\" to "
@@ -1134,18 +1293,17 @@ int CmdStatus() {
         return 0;
     }
 
-    const LONG ready = ReadReady(map.shared);
     if (ready == 0) {
         wprintf(T(L"Payload dans dwm   : initialisation en cours\n",
                   L"Payload in dwm     : initializing\n"));
     } else if (ready == 2) {
         wprintf(T(L"Payload dans dwm   : refusé — %s\n",
                   L"Payload in dwm     : refused — %s\n"),
-                map.shared->message);
+                message.c_str());
     } else {
         wprintf(T(L"Payload dans dwm   : hooks installés\n",
                   L"Payload in dwm     : hooks installed\n"));
-        if (PayloadBinaryDiffers()) {
+        if (outdated) {
             wprintf(T(L"Payload binaire    : obsolète (bin\\WindowShadowTuner"
                       L"Payload.dll diffère de la copie chargée) — exécutez "
                       L"« reload » en administrateur\n",
@@ -1153,11 +1311,6 @@ int CmdStatus() {
                       L"Payload.dll differs from the loaded copy) — run "
                       L"\"reload\" as administrator\n"));
         }
-        bool sharedEnabled = false;
-        DWORD sharedIntensity = wst::kDefaultIntensity;
-        DWORD sharedSize = wst::kDefaultSize;
-        wst::UnpackRequest(wst::ReadRequest(map.shared), &sharedEnabled,
-                           &sharedIntensity, &sharedSize);
         wprintf(T(L"Réglage appliqué   : %s, intensité %lu %%, taille/flou %lu "
                   L"%%\n",
                   L"Applied setting    : %s, intensity %lu %%, size/blur %lu "
@@ -1165,8 +1318,6 @@ int CmdStatus() {
                 sharedEnabled ? T(L"activé", L"enabled")
                               : T(L"désactivé", L"disabled"),
                 sharedIntensity, sharedSize);
-        const LONG requestSeq = ReadRequestSeq(map.shared);
-        const LONG appliedSeq = ReadAppliedSeq(map.shared);
         if (requestSeq != appliedSeq) {
             wprintf(T(L"Attention          : requête %ld non appliquée "
                       L"(dernière appliquée : %ld)\n",
@@ -1181,8 +1332,9 @@ int CmdStatus() {
 void PrintUsage() {
     wprintf(T(
         L"Utilisation :\n"
-        L"  WindowShadowTuner.exe status\n"
+        L"  WindowShadowTuner.exe status [--json]\n"
         L"      affiche le réglage enregistré et l'état du payload dans dwm.exe\n"
+        L"      (--json : même état en JSON, clés stables en anglais)\n"
         L"  WindowShadowTuner.exe on\n"
         L"      active le réglage enregistré (injecte le payload si besoin)\n"
         L"  WindowShadowTuner.exe off\n"
@@ -1192,6 +1344,9 @@ void PrintUsage() {
         L"taille/flou 0 à 150 %%\n"
         L"      (100 = ombre d'origine ; --size=120 et --intensity 80 sont "
         L"acceptés)\n"
+        L"  WindowShadowTuner.exe reset\n"
+        L"      remet l'intensité et la taille/flou à 100 %% (ombre d'origine),\n"
+        L"      sans changer l'état activé/désactivé\n"
         L"  WindowShadowTuner.exe resume\n"
         L"      réapplique le réglage enregistré s'il est activé, sans le "
         L"modifier\n"
@@ -1220,8 +1375,9 @@ void PrintUsage() {
         L"  WindowShadowTuner.exe help\n"
         L"      affiche cette aide\n",
         L"Usage:\n"
-        L"  WindowShadowTuner.exe status\n"
+        L"  WindowShadowTuner.exe status [--json]\n"
         L"      show the saved setting and the payload state in dwm.exe\n"
+        L"      (--json: same state as JSON, stable English keys)\n"
         L"  WindowShadowTuner.exe on\n"
         L"      enable the saved setting (injects the payload if needed)\n"
         L"  WindowShadowTuner.exe off\n"
@@ -1230,6 +1386,9 @@ void PrintUsage() {
         L"      save then apply; intensity 0 to 300 %%, size/blur 0 to 150 %%\n"
         L"      (100 = original shadow; --size=120 and --intensity 80 are "
         L"accepted)\n"
+        L"  WindowShadowTuner.exe reset\n"
+        L"      resets intensity and size/blur to 100 %% (original shadow),\n"
+        L"      without changing the enabled/disabled state\n"
         L"  WindowShadowTuner.exe resume\n"
         L"      reapply the saved setting if enabled, without changing it\n"
         L"      (used by the sign-in scheduled task)\n"
@@ -1331,7 +1490,14 @@ int wmain(int argc, wchar_t** argv) {
         return 0;
     }
     if (command == L"status") {
-        return CmdStatus();
+        if (argc == 2) {
+            return CmdStatus(false);
+        }
+        if (argc == 3 && wcscmp(argv[2], L"--json") == 0) {
+            return CmdStatus(true);
+        }
+        PrintUsage();
+        return 2;
     }
     if (command == L"on") {
         if (argc != 2) {
@@ -1349,6 +1515,13 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (command == L"apply") {
         return ParseApply(argc, argv);
+    }
+    if (command == L"reset") {
+        if (argc != 2) {
+            PrintUsage();
+            return 2;
+        }
+        return CmdReset();
     }
     if (command == L"resume") {
         if (argc != 2) {

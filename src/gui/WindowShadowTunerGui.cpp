@@ -105,7 +105,8 @@ constexpr int kIdLangAuto = 110;
 constexpr int kIdLangFr = 111;
 constexpr int kIdLangEn = 112;
 constexpr int kIdAbout = 113;
-constexpr int kIdMax = 114;
+constexpr int kIdReset = 114;
+constexpr int kIdMax = 115;
 
 // ---------------------------------------------------------------------------
 // Thème : clair/sombre (Auto = réglage Windows) + couleur d'accentuation
@@ -703,6 +704,7 @@ struct LayoutRects {
     RECT cardState{};
     RECT footer{};
     RECT aboutButton{};
+    RECT resetButton{};
     RECT control[kIdMax]{};
 };
 
@@ -732,11 +734,16 @@ LayoutRects ComputeLayout(int width, int height) {
     placeCard(l.cardLang, Px(62));
     placeCard(l.cardState, Px(100));
 
-    // Pied de fenêtre : bouton « À propos » à gauche, version centrée.
+    // Pied de fenêtre : « À propos » à gauche, « Réinitialiser » à droite,
+    // version centrée.
     const int footerTop = height - margin - Px(22);
     l.footer = {margin, footerTop, margin + cardW, footerTop + Px(22)};
     l.aboutButton = {margin, footerTop, margin + Px(76), footerTop + Px(22)};
     l.control[kIdAbout] = l.aboutButton;
+    const int resetW = Px(104);
+    l.resetButton = {margin + cardW - resetW, footerTop, margin + cardW,
+                     footerTop + Px(22)};
+    l.control[kIdReset] = l.resetButton;
 
     const int switchW = Px(48);
     const int switchH = Px(32);
@@ -1108,6 +1115,9 @@ void Refresh() {
     setControlName(kIdLangFr, T(L"Langue française", L"French language"));
     setControlName(kIdLangEn, T(L"Langue anglaise", L"English language"));
     setControlName(kIdAbout, T(L"À propos", L"About"));
+    setControlName(kIdReset,
+                   T(L"Réinitialiser l'intensité et la taille par défaut",
+                     L"Reset intensity and size to defaults"));
     SetWindowTextW(g.window,
                    T(L"WindowShadowTuner — ombres des fenêtres",
                      L"WindowShadowTuner — window shadows"));
@@ -1232,6 +1242,7 @@ void CreateControls(HWND hwnd) {
         {kIdLangFr, L"Langue française"},
         {kIdLangEn, L"Langue anglaise"},
         {kIdAbout, L"À propos"},
+        {kIdReset, L"Réinitialiser"},
     };
     for (const Def& def : defs) {
         g.controls[def.id] = MakeButton(inst, hwnd, def.id, def.name);
@@ -1280,16 +1291,7 @@ void Layout(int width, int height) {
 // ---------------------------------------------------------------------------
 // Actions
 // ---------------------------------------------------------------------------
-void AdjustValue(bool adjustIntensity, int delta) {
-    Config cfg = LoadConfig();  // relit pour ne pas écraser un changement CLI
-    if (adjustIntensity) {
-        cfg.intensity = ClampInt(cfg.intensity + delta,
-                                 static_cast<int>(wst::kIntensityMin),
-                                 static_cast<int>(wst::kIntensityMax));
-    } else {
-        cfg.size = ClampInt(cfg.size + delta, static_cast<int>(wst::kSizeMin),
-                            static_cast<int>(wst::kSizeMax));
-    }
+void CommitConfigChange(const Config& cfg) {
     g.cfg = cfg;
     if (!SaveConfig(g.cfg)) {
         ShowError(T(L"Impossible d'enregistrer le réglage dans HKCU.",
@@ -1307,6 +1309,28 @@ void AdjustValue(bool adjustIntensity, int delta) {
         }
     }
     ReloadState();
+}
+
+void AdjustValue(bool adjustIntensity, int delta) {
+    Config cfg = LoadConfig();  // relit pour ne pas écraser un changement CLI
+    if (adjustIntensity) {
+        cfg.intensity = ClampInt(cfg.intensity + delta,
+                                 static_cast<int>(wst::kIntensityMin),
+                                 static_cast<int>(wst::kIntensityMax));
+    } else {
+        cfg.size = ClampInt(cfg.size + delta, static_cast<int>(wst::kSizeMin),
+                            static_cast<int>(wst::kSizeMax));
+    }
+    CommitConfigChange(cfg);
+}
+
+// Remet intensité et taille/flou à 100 % (ombre d'origine) sans changer
+// l'état activé/désactivé.
+void ResetValues() {
+    Config cfg = LoadConfig();
+    cfg.intensity = static_cast<int>(wst::kDefaultIntensity);
+    cfg.size = static_cast<int>(wst::kDefaultSize);
+    CommitConfigChange(cfg);
 }
 
 void ToggleEnabled() {
@@ -1492,6 +1516,8 @@ void OnCommand(int id, int code) {
         ToggleAutostart();
     } else if (id == kIdAbout) {
         ShowAbout();
+    } else if (id == kIdReset) {
+        ResetValues();
     } else if (id == kIdIntDec) {
         AdjustValue(true, -kIntensityStep);
     } else if (id == kIdIntInc) {
@@ -1917,6 +1943,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (id == kIdAbout) {
             DrawActionButton(item->hDC, item->rcItem,
                              T(L"À propos", L"About"), focus);
+            return TRUE;
+        }
+        if (id == kIdReset) {
+            DrawActionButton(item->hDC, item->rcItem,
+                             T(L"Réinitialiser", L"Reset"), focus);
             return TRUE;
         }
         if (id >= kIdThemeAuto && id <= kIdThemeDark) {

@@ -24,6 +24,66 @@ All dates are in YYYY-MM-DD format.
 - ⚠️ **Local version**: without an exact tag on HEAD, the local binary reports
   `X.Y.Z-dev-dirty`; CI injects the clean tag version.
 
+## 2026-12-22 — Version 1.0.1: reset, `status --json`, `schtasks` XML fallback and GUI smoke test
+
+### ⚠️ Errors and issues
+
+- ✅ **`schtasks /Query` fallback**: when the task's internal XML file was
+  unreadable, the fallback counted any existing task as enabled, even when
+  disabled or pointing to another path. It now calls
+  `schtasks /Query /TN … /XML` and parses the output with the same parser
+  (absent, enabled, disabled, stale); console output is decoded as UTF-16/UTF-8
+  with an OEM code page fallback.
+- ⚠️ **GUI smoke test**: manual only (interactive desktop required, not run by
+  CI); visual checking of theme, DPI and live application of the **Reset**
+  button remains manual.
+
+### New features
+
+- **Reset**: **Reset** button in the window footer and
+  `WindowShadowTuner.exe reset` command; sets `Intensity` and `Size` back to
+  100% (original shadow) without changing `Enabled`. If the setting is
+  enabled, it is reapplied immediately (no UAC if the payload is ready); if
+  disabled, only the default values are saved, without UAC.
+- **`status --json`**: same state as `status` as UTF-8 JSON with stable English
+  keys (`version`, `enabled`, `intensity`, `size`, `autostart`,
+  `udwmVersion`, `payload` with `present`, `state`, `message`, `outdated`,
+  `applied`, `appliedEnabled`, `appliedIntensity`, `appliedSize`,
+  `requestSeq`, `appliedSeq`, `pending`). `help` and self-check updated
+  (`JsonEscape`, task state keys, console decoding).
+- **GUI smoke test** (`tests\smoke-gui.ps1`, manual and documented in the
+  READMEs): starts the interface, checks controls (including **About** and
+  **Reset**), opens/closes the **About** panel then closes the interface;
+  refuses to run if the interface is already open and does not modify
+  settings.
+- **CI**: the existing workflow now also runs the extended CLI smoke test
+  (`help` with `reset`/`--json`, valid and complete `status --json`, unknown
+  option → exit code 2).
+
+### Tests
+
+- `build.cmd` OK (local version `1.0.0-dirty`, next CI release `v1.0.1`);
+  `WindowShadowTuner.exe selfcheck` OK (new JSON, state keys and console
+  decoding checks); `tools\selfcheck.cmd --logic-only` OK; full
+  `tools\selfcheck.cmd` stopped cleanly (exit code 2) because a payload was
+  already active in `dwm.exe` (setting left untouched).
+- `tests\smoke-cli.ps1` OK (`help` with `reset` and `--json`, valid and
+  complete `status --json`, unknown option → exit code 2).
+- `tests\smoke-gui.ps1` OK on a graphical session; visual capture of the
+  window footer (**Reset** button on the right, centred version, no overlap).
+- Interface **Reset** button verified: 50%/50% → 100%/100% with `Enabled=1`
+  kept and live application (`appliedIntensity=100`, `appliedSize=100`); 50%/50%
+  setting restored afterwards through the CLI.
+- CLI `reset` verified enabled (100%/100% applied) and disabled (100%/100%
+  saved, `Enabled=0`, no UAC prompt, payload consistent); 50%/50% enabled
+  setting restored.
+- `schtasks /Query /XML` fallback verified with a temporary test program
+  (`RunHiddenCapture` + `DecodeConsoleText` + `QueryTaskStateViaSchtasks`): XML
+  retrieved (1,450 bytes) and `enabled` state reported like the direct task
+  file read.
+- CI: existing workflow extended through the larger `smoke-cli` (triggered on
+  pushes to `main` and on pull requests).
+
 ## 2026-12-22 — Version 1.0.0: opt-in update-check, tag-based version, shared CI and tidied sources
 
 ### ⚠️ Errors and issues

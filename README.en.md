@@ -21,6 +21,8 @@ software.
 - Shadow size and blur: **0 to 150%** (100% = original; at 0%, the radii are
   zero and the shadow is no longer drawn).
 - Disabling (`off`): immediately restores the original shadows.
+- **Reset** (`reset` or **Reset** button): sets intensity and size/blur back
+  to 100% (original shadow) without changing the enabled/disabled state.
 - Setting applied to already open windows (internal toggle of the system
   setting, without writing to the profile).
 - **Native Win32/GDI+ graphical interface** following the principles of
@@ -70,6 +72,9 @@ cd bin
   - Payload refused (unknown uDWM): the window shows the refusal reason.
 - **Intensity** (0 to 300%) and **Size and blur** (0 to 150%): − / + buttons,
   step of 5, applied live to the payload when it is active.
+- **Reset** (footer): sets intensity and size/blur back to 100% (original
+  shadow) without changing the enabled/disabled state; applied live if the
+  payload is ready, without UAC.
 - **Theme**: `Auto` (follows Windows), `Light`, `Dark` — remembered in
   `GuiTheme`, with the Windows accent colour.
 - **Language**: `Auto` (follows the Windows display language), `FR`, `EN` —
@@ -95,8 +100,8 @@ cd bin
   GPL-3.0-or-later license, copyright, clickable link to the GitHub
   repository and to the release when a newer version is found, credits,
   update status, "Check for updates" button greyed out while checking and
-  accented **Close** button, 480 × 470 window) and centred version number
-  (`vX.Y.Z`).
+  accented **Close** button, 480 × 470 window), **Reset** button on the right
+  and centred version number (`vX.Y.Z`).
 - Closing the window quits the interface; the payload keeps tuning the
   shadows in `dwm.exe`. Running the interface a second time brings the
   existing window to the foreground. Changes made by the CLI while the
@@ -108,9 +113,11 @@ cd bin
 cd bin
 
 .\WindowShadowTuner.exe status
+.\WindowShadowTuner.exe status --json             # same state as JSON (stable English keys)
 .\WindowShadowTuner.exe apply --size 120            # size/blur to 120%, intensity unchanged
 .\WindowShadowTuner.exe apply --intensity 80        # intensity to 80%
 .\WindowShadowTuner.exe apply --size 110 --intensity=90
+.\WindowShadowTuner.exe reset                       # intensity and size/blur to 100% (state unchanged)
 .\WindowShadowTuner.exe on                          # reapplies the saved setting
 .\WindowShadowTuner.exe off                         # restores the original shadows
 .\WindowShadowTuner.exe resume                      # reapplies the setting if enabled, without changing it (sign-in task)
@@ -163,6 +170,17 @@ cd bin
 - Settings (`Enabled`, `Intensity`, `Size`) are stored in
   `HKCU\Software\WindowShadowTuner`. `apply` enables the setting; `apply`
   with no option is equivalent to `on`.
+- `reset` sets `Intensity` and `Size` back to 100% (original shadow) without
+  changing `Enabled`: if enabled, the setting is reapplied (same path as
+  `apply`, so UAC only when the payload is absent); if disabled, only the
+  default values are saved, without UAC.
+- `status --json` writes a JSON object (UTF-8) with stable English keys:
+  `version`, `enabled`, `intensity`, `size`, `autostart`
+  (`enabled`/`disabled`/`stale`/`absent`), `udwmVersion` and `payload`
+  (`present`, `state` among `absent`/`initializing`/`refused`/`ready`, then
+  `message`, `outdated`, `applied`, `appliedEnabled`, `appliedIntensity`,
+  `appliedSize`, `requestSeq`, `appliedSeq`, `pending` when the payload is
+  ready). Exit code remains 0; an unknown option returns 2.
 - **Injecting into `dwm.exe` requires administrator rights**
   (`SeDebugPrivilege`). For the first `on`/`apply`, open a "Run as
   administrator" terminal. If elevation is missing, the setting is saved but
@@ -267,8 +285,8 @@ any outdated binary, and where applicable the request not yet applied.
    applies the setting. `autostart off` removes the task via
    `schtasks /Delete`; `autostart status` and the interface read the task's
    internal XML (`%SystemRoot%\System32\Tasks\WindowShadowTuner`, fallback
-   `schtasks /Query`) and distinguish an enabled, disabled, stale (wrong
-   path) or absent task.
+   `schtasks /Query /TN … /XML` parsed by the same parser) and distinguish an
+   enabled, disabled, stale (wrong path) or absent task.
 9. Optimizations: the payload no longer wakes up 10 times per second in
    `dwm.exe` (no wake-up at rest, event-driven wake-up); the interface does
    the `SPI_SETDROPSHADOW` toggle (≈ 300 ms) in a background thread, so −/+
@@ -352,11 +370,32 @@ It verifies number parsing (`ParseDword`), intensity and size/blur bounds,
 configuration normalization, language resolution (`fr`, `en`, invalid mode),
 theme parsing (`auto`, `light`, `dark`, `clair`, `sombre`, invalid),
 PowerShell escaping (`PsSingleQuote`), reading the XML of a scheduled task
-(enabled, disabled, stale, absent, XML entities), the non-empty generated
-version, version comparison and extraction of the `tag_name` from a GitHub
-release. An offline CLI smoke test (`tests\smoke-cli.ps1`) checks `version`,
-`help`, `about`, `selfcheck` and exit code 2 for an unknown command; it is
-run by CI.
+(enabled, disabled, stale, absent, XML entities), task state JSON keys, JSON
+escaping (`JsonEscape`), console output decoding (UTF-8 with BOM, ASCII, OEM
+fallback), the non-empty generated version, version comparison and extraction
+of the `tag_name` from a GitHub release. An offline CLI smoke test
+(`tests\smoke-cli.ps1`) checks `version`, `help` (including `reset` and
+`--json`), `about`, `selfcheck`, `status --json` (valid JSON and expected
+fields) and exit code 2 for an unknown command or option; it is run by CI.
+
+### GUI smoke test (manual)
+
+The interface cannot be tested in CI (interactive desktop required). On a
+Windows machine with a graphical session, with the interface closed beforehand:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\smoke-gui.ps1
+```
+
+The script starts `WindowShadowTunerGui.exe`, checks the main window and key
+controls (switch, **About** button, **Reset** button), opens the **About**
+panel by clicking, checks its title, closes it, then closes the interface and
+checks that the process exits. It refuses to run if the interface is already
+open and never stops an existing process; it changes neither the shadow
+setting, nor the theme, nor the language, nor the scheduled task (only the
+current window position is saved again on close). Visual checking of the
+theme, DPI and **Reset** button behaviour (live switch to 100%/100%) remains
+manual.
 
 ## Compatibility
 
@@ -513,7 +552,8 @@ assets\appicon.png                           1024 px source of the icon
 tools\make_icon.py                           regenerates the icon (Pillow)
 tools\selfcheck.cpp / tools\selfcheck.cmd    hook self-check (--logic-only, skip code 3 if uDWM differs)
 tools\resolve-symbol.cpp                     PDB/RVA/prologue resolution (DbgHelp)
-tests\smoke-cli.ps1                          offline CLI smoke test
+tests\smoke-cli.ps1                          offline CLI smoke test (CI)
+tests\smoke-gui.ps1                          GUI smoke test (manual, outside CI)
 third_party\minhook\                         MinHook 1.3.3 (BSD 2-Clause)
 LICENSE                                      GPL-3.0
 AGENTS.md                                    project instructions (French only)

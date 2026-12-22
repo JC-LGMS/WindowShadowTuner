@@ -25,6 +25,67 @@ Toutes les dates sont au format AAAA-MM-JJ.
 - ⚠️ **Version locale** : sans tag exact sur HEAD, le binaire local affiche
   `X.Y.Z-dev-dirty` ; la CI injecte la version propre du tag.
 
+## 2026-12-22 — Version 1.0.1 : réinitialisation, `status --json`, repli `schtasks` XML et test de fumée GUI
+
+### ⚠️ Erreurs et problèmes
+
+- ✅ **Repli `schtasks /Query`** : quand le fichier XML interne de la tâche
+  était illisible, le repli comptait comme activée toute tâche présente, même
+  désactivée ou pointant vers un autre chemin. Il interroge désormais
+  `schtasks /Query /TN … /XML` et analyse la sortie avec le même parseur
+  (absente, activée, désactivée, périmée) ; la sortie console est décodée en
+  UTF-16/UTF-8 avec repli page OEM.
+- ⚠️ **Test de fumée GUI** : manuel uniquement (bureau interactif requis, non
+  exécuté par la CI) ; le contrôle visuel du thème, du DPI et de
+  l'application en direct du bouton **Réinitialiser** reste manuel.
+
+### Nouveautés
+
+- **Réinitialisation** : bouton **Réinitialiser** dans le pied de l'interface
+  et commande `WindowShadowTuner.exe reset` ; remet `Intensity` et `Size` à
+  100 % (ombre d'origine) sans changer `Enabled`. Si le réglage est activé, il
+  est réappliqué immédiatement (sans UAC si le payload est prêt) ; s'il est
+  désactivé, seules les valeurs par défaut sont enregistrées, sans UAC.
+- **`status --json`** : même état que `status` en JSON UTF-8 à clés stables en
+  anglais (`version`, `enabled`, `intensity`, `size`, `autostart`,
+  `udwmVersion`, `payload` avec `present`, `state`, `message`, `outdated`,
+  `applied`, `appliedEnabled`, `appliedIntensity`, `appliedSize`,
+  `requestSeq`, `appliedSeq`, `pending`). Aide `help` et auto-contrôle mis à
+  jour (`JsonEscape`, clés d'état de tâche, décodage console).
+- **Test de fumée de l'interface** (`tests\smoke-gui.ps1`, manuel et documenté
+  dans les README) : lance l'interface, vérifie les contrôles (dont
+  **À propos** et **Réinitialiser**), ouvre/ferme le panneau **À propos** puis
+  ferme l'interface ; refuse de s'exécuter si l'interface est déjà ouverte et
+  ne modifie pas les réglages.
+- **CI** : le workflow existant exécute désormais aussi le test de fumée CLI
+  étendu (`help` avec `reset`/`--json`, `status --json` valide et complet,
+  option inconnue → code 2).
+
+### Tests
+
+- `build.cmd` OK (version locale `1.0.0-dirty`, prochaine release CI `v1.0.1`) ;
+  `WindowShadowTuner.exe selfcheck` OK (nouveaux contrôles JSON, clés d'état,
+  décodage console) ; `tools\selfcheck.cmd --logic-only` OK ;
+  `tools\selfcheck.cmd` complet arrêté proprement (code 2) parce qu'un payload
+  actif tournait déjà dans `dwm.exe` (réglage non perturbé).
+- `tests\smoke-cli.ps1` OK (`help` avec `reset` et `--json`, `status --json`
+  valide et complet, option inconnue → code 2).
+- `tests\smoke-gui.ps1` OK sur session graphique ; capture visuelle du pied de
+  fenêtre (bouton **Réinitialiser** à droite, version centrée, pas de
+  chevauchement).
+- Bouton **Réinitialiser** de l'interface vérifié : 50 %/50 % → 100 %/100 %
+  avec `Enabled=1` conservé et application en direct (`appliedIntensity=100`,
+  `appliedSize=100`) ; réglage 50 %/50 % restauré ensuite par le CLI.
+- `reset` CLI vérifié activé (100 %/100 % appliqués) et désactivé (100 %/100 %
+  enregistrés, `Enabled=0`, aucune invite UAC, payload cohérent) ; réglage
+  50 %/50 % activé restauré.
+- Repli `schtasks /Query /XML` vérifié par un programme de test temporaire
+  (`RunHiddenCapture` + `DecodeConsoleText` + `QueryTaskStateViaSchtasks`) :
+  XML récupéré (1 450 octets) et état `enabled` reconnu comme par la lecture
+  directe du fichier de tâche.
+- CI : workflow existant complété par le `smoke-cli` étendu (déclenché au
+  push sur `main` et sur les pull requests).
+
 ## 2026-12-22 — Version 1.0.0 : update-check opt-in, version par tags, CI commune et sources rangées
 
 ### ⚠️ Erreurs et problèmes

@@ -11,6 +11,7 @@
 #include <windows.h>
 #include <sddl.h>
 
+#include <algorithm>
 #include <cwchar>
 #include <string>
 
@@ -164,6 +165,128 @@ inline bool RunHidden(const std::wstring& commandLine, DWORD* exitCode,
     return true;
 }
 
+// Variante qui capture la sortie standard (et d'erreur) de la commande, sans
+// fenêtre, avec un délai maximal et une taille bornée.
+inline bool RunHiddenCapture(const std::wstring& commandLine, std::string& output,
+                             DWORD* exitCode, DWORD timeoutMs = 30000) {
+    output.clear();
+    HANDLE readPipe = nullptr;
+    HANDLE writePipe = nullptr;
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    if (!CreatePipe(&readPipe, &writePipe, &sa, 0)) {
+        return false;
+    }
+    SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = writePipe;
+    si.hStdError = writePipe;
+    PROCESS_INFORMATION pi{};
+    std::wstring cmd = commandLine;
+    const BOOL created =
+        CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE,
+                       CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    CloseHandle(writePipe);
+    if (!created) {
+        CloseHandle(readPipe);
+        return false;
+    }
+    constexpr size_t kMaxCapture = 1 << 20;
+    char buffer[4096];
+    auto drain = [&]() {
+        DWORD available = 0;
+        while (PeekNamedPipe(readPipe, nullptr, 0, nullptr, &available, nullptr) &&
+               available > 0) {
+            DWORD chunk = 0;
+            const DWORD want = available < sizeof(buffer)
+                                   ? available
+                                   : static_cast<DWORD>(sizeof(buffer));
+            if (!ReadFile(readPipe, buffer, want, &chunk, nullptr) ||
+                chunk == 0) {
+                break;
+            }
+            if (output.size() < kMaxCapture) {
+                const size_t room = kMaxCapture - output.size();
+                output.append(buffer, chunk < room ? chunk : room);
+            }
+        }
+    };
+    DWORD code = 1;
+    const ULONGLONG start = GetTickCount64();
+    for (;;) {
+        drain();
+        if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) {
+            drain();
+            GetExitCodeProcess(pi.hProcess, &code);
+            break;
+        }
+        if (GetTickCount64() - start >= timeoutMs) {
+            TerminateProcess(pi.hProcess, 1);
+            WaitForSingleObject(pi.hProcess, 1000);
+            code = WAIT_TIMEOUT;
+            break;
+        }
+        Sleep(10);
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    CloseHandle(readPipe);
+    *exitCode = code;
+    return true;
+}
+
+// Décode la sortie d'un programme console : UTF-16 (BOM), UTF-8 strict, sinon
+// page de codes OEM (sortie redirigée de schtasks sans console attachée).
+inline std::wstring DecodeConsoleText(const std::string& data) {
+    if (data.size() >= 2) {
+        const unsigned char b0 = static_cast<unsigned char>(data[0]);
+        const unsigned char b1 = static_cast<unsigned char>(data[1]);
+        if ((b0 == 0xFF && b1 == 0xFE) || (b0 == 0xFE && b1 == 0xFF)) {
+            const bool littleEndian = b0 == 0xFF;
+            std::wstring out;
+            out.reserve((data.size() - 2) / 2);
+            for (size_t i = 2; i + 1 < data.size(); i += 2) {
+                const unsigned char lo = static_cast<unsigned char>(
+                    data[littleEndian ? i : i + 1]);
+                const unsigned char hi = static_cast<unsigned char>(
+                    data[littleEndian ? i + 1 : i]);
+                out.push_back(static_cast<wchar_t>(lo | (hi << 8)));
+            }
+            return out;
+        }
+    }
+    size_t offset = 0;
+    if (data.size() >= 3 && static_cast<unsigned char>(data[0]) == 0xEF &&
+        static_cast<unsigned char>(data[1]) == 0xBB &&
+        static_cast<unsigned char>(data[2]) == 0xBF) {
+        offset = 3;
+    }
+    const char* bytes = data.data() + offset;
+    const int length = static_cast<int>(data.size() - offset);
+    if (length <= 0) {
+        return L"";
+    }
+    auto decode = [&](UINT codepage, DWORD flags) -> std::wstring {
+        const int needed =
+            MultiByteToWideChar(codepage, flags, bytes, length, nullptr, 0);
+        if (needed <= 0) {
+            return L"";
+        }
+        std::wstring out(static_cast<size_t>(needed), L'\0');
+        if (MultiByteToWideChar(codepage, flags, bytes, length, out.data(),
+                                needed) <= 0) {
+            return L"";
+        }
+        return out;
+    };
+    std::wstring utf8 = decode(CP_UTF8, MB_ERR_INVALID_CHARS);
+    return utf8.empty() ? decode(CP_OEMCP, 0) : utf8;
+}
+
 // ---------------------------------------------------------------------------
 // Tâche planifiée « Démarrer avec Windows »
 // ---------------------------------------------------------------------------
@@ -231,6 +354,20 @@ inline TaskState ParseTaskXml(const std::wstring& xml,
                : TaskState::StalePath;
 }
 
+// Repli : schtasks /Query /XML renvoie le même XML (désactivation et chemin
+// d'action compris) que le fichier interne, illisible ici.
+inline TaskState QueryTaskStateViaSchtasks(const std::wstring& expectedExe) {
+    std::string raw;
+    DWORD code = 1;
+    const std::wstring cmd =
+        L"\"" + SchtasksExe() + L"\" /Query /TN \"" + kTaskName + L"\" /XML";
+    if (!RunHiddenCapture(cmd, raw, &code) || code != 0) {
+        return TaskState::Missing;
+    }
+    const std::wstring xml = DecodeConsoleText(raw);
+    return xml.empty() ? TaskState::Missing : ParseTaskXml(xml, expectedExe);
+}
+
 // Lit le fichier XML interne de la tâche (rapide, sans processus). Repli sur
 // schtasks si ce fichier n'est pas lisible.
 inline TaskState QueryTaskState() {
@@ -267,11 +404,7 @@ inline TaskState QueryTaskState() {
     if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
         return TaskState::Missing;
     }
-    DWORD code = 1;
-    const std::wstring cmd =
-        L"\"" + SchtasksExe() + L"\" /Query /TN \"" + kTaskName + L"\"";
-    return (RunHidden(cmd, &code) && code == 0) ? TaskState::Enabled
-                                                : TaskState::Missing;
+    return QueryTaskStateViaSchtasks(expected);
 }
 
 // ---------------------------------------------------------------------------
