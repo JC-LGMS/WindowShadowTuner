@@ -30,6 +30,7 @@
 #include <string>
 
 #include "../AppCommon.h"
+#include "../Version.h"
 #include "../WindowShadowShared.h"
 
 namespace {
@@ -746,6 +747,8 @@ int RunCliSelfCheck() {
               ParseThemeMode(nullptr) == -1,
           L"ParseThemeMode (auto, light/clair, dark/sombre, invalide)",
           L"ParseThemeMode (auto, light/clair, dark/sombre, invalid)");
+    check(wcslen(WST_VERSION_WSTRING) > 0 && WST_VERSION_MAJOR >= 1,
+          L"version generee non vide", L"non-empty generated version");
 
     check(PsSingleQuote(L"a'b") == L"'a''b'",
           L"PsSingleQuote double l'apostrophe",
@@ -873,6 +876,33 @@ int CmdTheme(const wchar_t* action) {
     wprintf(T(L"OK : thème de l'interface enregistré : %s.\n",
               L"OK: interface theme saved: %s.\n"),
             ThemeToken(mode));
+    return 0;
+}
+
+int CmdVersion() {
+    wprintf(L"WindowShadowTuner %s\n", WST_VERSION_WSTRING);
+    return 0;
+}
+
+int CmdAbout() {
+    wprintf(
+        T(L"WindowShadowTuner %s\n"
+          L"Règle la taille/le flou et l'intensité des ombres natives des "
+          L"fenêtres de Windows 11.\n"
+          L"Licence : GPL-3.0-or-later\n"
+          L"Copyright (C) 2026 Jean-Cyril Poiraud <jclgms@gmail.com>\n"
+          L"Dépôt : https://github.com/JC-LGMS/WindowShadowTuner\n"
+          L"Remerciements : HaVeN80 (mod Windhawk « Windows Shadows Tuner », "
+          L"GPL-3.0), MinHook de Tsuda Kageyu (BSD 2-Clause), Pillow.\n",
+          L"WindowShadowTuner %s\n"
+          L"Tunes the size/blur and intensity of native Windows 11 window "
+          L"shadows.\n"
+          L"License: GPL-3.0-or-later\n"
+          L"Copyright (C) 2026 Jean-Cyril Poiraud <jclgms@gmail.com>\n"
+          L"Repository: https://github.com/JC-LGMS/WindowShadowTuner\n"
+          L"Acknowledgements: HaVeN80 (Windhawk mod \"Windows Shadows Tuner\", "
+          L"GPL-3.0), MinHook by Tsuda Kageyu (BSD 2-Clause), Pillow.\n"),
+        WST_VERSION_WSTRING);
     return 0;
 }
 
@@ -1040,6 +1070,7 @@ int CmdStatus() {
                 L"shadow)\n",
                 size);
         wprintf(L"Start with Windows : %s\n", TaskStateText(QueryTaskState()));
+        wprintf(L"Version            : %s\n", WST_VERSION_WSTRING);
     } else {
         wprintf(L"Réglage enregistré : %s\n",
                 enabled ? L"activé" : L"désactivé");
@@ -1050,6 +1081,7 @@ int CmdStatus() {
                 L"d'origine)\n",
                 size);
         wprintf(L"Démarrage Windows  : %s\n", TaskStateText(QueryTaskState()));
+        wprintf(L"Version            : %s\n", WST_VERSION_WSTRING);
     }
 
     Mapping map;
@@ -1132,6 +1164,10 @@ void PrintUsage() {
         L"      (auto suit la langue de Windows)\n"
         L"  WindowShadowTuner.exe theme [auto|light|dark|status]\n"
         L"      affiche ou règle le thème de l'interface (auto, clair, sombre)\n"
+        L"  WindowShadowTuner.exe version\n"
+        L"      affiche la version (alias : --version, -v)\n"
+        L"  WindowShadowTuner.exe about\n"
+        L"      informations sur l'application (version, licence, dépôt)\n"
         L"  WindowShadowTuner.exe reload\n"
         L"      remplace le payload chargé dans dwm.exe par la version de "
         L"bin\\ (redémarre\n"
@@ -1163,6 +1199,10 @@ void PrintUsage() {
         L"      (auto follows the Windows language)\n"
         L"  WindowShadowTuner.exe theme [auto|light|dark|status]\n"
         L"      show or set the interface theme (auto, light, dark)\n"
+        L"  WindowShadowTuner.exe version\n"
+        L"      show the version (aliases: --version, -v)\n"
+        L"  WindowShadowTuner.exe about\n"
+        L"      application information (version, license, repository)\n"
         L"  WindowShadowTuner.exe reload\n"
         L"      replace the payload loaded in dwm.exe with the build from "
         L"bin\\ (restarts\n"
@@ -1292,6 +1332,14 @@ int wmain(int argc, wchar_t** argv) {
             return 2;
         }
         return CmdTheme(argc == 3 ? argv[2] : nullptr);
+    }
+    if ((command == L"version" || command == L"--version" ||
+         command == L"-v") &&
+        argc == 2) {
+        return CmdVersion();
+    }
+    if (command == L"about" && argc == 2) {
+        return CmdAbout();
     }
     if (command == L"reload") {
         if (argc != 2) {

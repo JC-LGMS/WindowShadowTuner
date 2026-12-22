@@ -16,7 +16,13 @@ if not defined VCINSTALLDIR (
 if not exist build mkdir build
 if not exist bin mkdir bin
 
-rc /nologo /I src /fo build\WindowShadowTuner.res src\WindowShadowTuner.rc
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\version.ps1
+if errorlevel 1 (
+  echo Generation de la version impossible.
+  exit /b 1
+)
+
+rc /nologo /I src /I build /fo build\WindowShadowTuner.res src\WindowShadowTuner.rc
 if errorlevel 1 exit /b 1
 
 cl /nologo /c /O2 /MT /TC /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN ^
@@ -47,13 +53,13 @@ if errorlevel 1 (
 )
 
 cl /nologo /O2 /std:c++17 /EHsc /MT /utf-8 /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-  src\injector\WindowShadowTuner.cpp ^
+  /I build src\injector\WindowShadowTuner.cpp build\WindowShadowTuner.res ^
   /Fo:build\WindowShadowTuner.obj /Fe:bin\WindowShadowTuner.exe ^
   /link advapi32.lib user32.lib crypt32.lib
 if errorlevel 1 exit /b 1
 
 cl /nologo /O2 /std:c++17 /EHsc /MT /utf-8 /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-  src\gui\WindowShadowTunerGui.cpp build\WindowShadowTuner.res ^
+  /I build src\gui\WindowShadowTunerGui.cpp build\WindowShadowTuner.res ^
   /Fo:build\WindowShadowTunerGui.obj /Fe:bin\WindowShadowTunerGui.exe ^
   /link /SUBSYSTEM:WINDOWS /ENTRY:wWinMainCRTStartup /MANIFEST:EMBED ^
   advapi32.lib user32.lib gdi32.lib gdiplus.lib comctl32.lib shell32.lib ole32.lib

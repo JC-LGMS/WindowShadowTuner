@@ -17,6 +17,7 @@
 // Licence : GPL-3.0-or-later (voir LICENSE).
 
 #include <windows.h>
+#include <windowsx.h>
 #include <algorithm>
 using std::max;
 using std::min;
@@ -26,6 +27,7 @@ using std::min;
 #include <shellapi.h>
 
 #include "../AppCommon.h"
+#include "../Version.h"
 #include "../WindowShadowShared.h"
 
 #include <cstdint>
@@ -54,6 +56,9 @@ using namespace app;
 // ---------------------------------------------------------------------------
 constexpr wchar_t kMutexName[] = L"Local\\WindowShadowTunerGui";
 constexpr wchar_t kWindowClass[] = L"WindowShadowTunerGuiWindow";
+constexpr wchar_t kAboutClass[] = L"WindowShadowTunerAbout";
+constexpr wchar_t kRepoUrl[] =
+    L"https://github.com/JC-LGMS/WindowShadowTuner";
 
 // Langue : 0 = auto (langue de Windows), 1 = français, 2 = anglais.
 int g_langMode = 0;
@@ -83,7 +88,7 @@ constexpr int kSizeStep = 5;
 
 // Dimensions en unités 96 DPI (zone cliente).
 constexpr int kClientWidth = 460;
-constexpr int kClientHeight = 484;
+constexpr int kClientHeight = 512;
 
 // Identifiants des contrôles.
 constexpr int kIdEnabled = 101;
@@ -98,7 +103,8 @@ constexpr int kIdAutostart = 109;
 constexpr int kIdLangAuto = 110;
 constexpr int kIdLangFr = 111;
 constexpr int kIdLangEn = 112;
-constexpr int kIdMax = 113;
+constexpr int kIdAbout = 113;
+constexpr int kIdMax = 114;
 
 // ---------------------------------------------------------------------------
 // Thème : clair/sombre (Auto = réglage Windows) + couleur d'accentuation
@@ -359,6 +365,12 @@ struct App {
 
 App g;
 
+HWND g_aboutWindow = nullptr;
+RECT g_aboutLink{};
+RECT g_aboutClose{};
+
+void ShowAbout();
+
 int Px(int value) {
     return MulDiv(value, g.dpi, 96);
 }
@@ -608,6 +620,36 @@ void DrawStepButton(HDC dc, const RECT& rc, const wchar_t* glyph, bool focus) {
     SelectObject(dc, old);
 }
 
+void DrawActionButton(HDC dc, const RECT& rc, const wchar_t* text, bool focus) {
+    Graphics graphics(dc);
+    graphics.SetSmoothingMode(SmoothingModeAntiAlias);
+    graphics.SetPixelOffsetMode(PixelOffsetModeHalf);
+    SolidBrush card(GdiColor(g.theme.card));
+    graphics.FillRectangle(&card, rc.left, rc.top, rc.right - rc.left,
+                           rc.bottom - rc.top);
+    if (rc.right <= rc.left || rc.bottom <= rc.top) {
+        return;
+    }
+    GraphicsPath path;
+    AddRoundRect(path, static_cast<REAL>(rc.left) + 0.5f,
+                 static_cast<REAL>(rc.top) + 0.5f,
+                 static_cast<REAL>(rc.right - rc.left - 1),
+                 static_cast<REAL>(rc.bottom - rc.top - 1),
+                 static_cast<REAL>(Px(6)));
+    SolidBrush fill(GdiColor(g.theme.card));
+    graphics.FillPath(&fill, &path);
+    Pen border(GdiColor(focus ? g.theme.accent : g.theme.border),
+               focus ? 1.5f : 1.0f);
+    graphics.DrawPath(&border, &path);
+    HGDIOBJ old = SelectObject(dc, g.fontSegment);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, g.theme.text);
+    RECT tr = rc;
+    DrawTextW(dc, text, -1, &tr,
+              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SelectObject(dc, old);
+}
+
 void DrawLabel(HDC dc, const std::wstring& text, const RECT& rect, HFONT font,
                COLORREF color, UINT flags) {
     HGDIOBJ old = SelectObject(dc, font);
@@ -628,6 +670,8 @@ struct LayoutRects {
     RECT cardTheme{};
     RECT cardLang{};
     RECT cardState{};
+    RECT footer{};
+    RECT aboutButton{};
     RECT control[kIdMax]{};
 };
 
@@ -642,7 +686,6 @@ void PlaceStepper(RECT& dec, RECT& inc, int rowTop, int rightEdge) {
 }
 
 LayoutRects ComputeLayout(int width, int height) {
-    (void)height;
     LayoutRects l;
     const int margin = Px(10);
     const int gap = Px(5);
@@ -657,6 +700,12 @@ LayoutRects ComputeLayout(int width, int height) {
     placeCard(l.cardTheme, Px(62));
     placeCard(l.cardLang, Px(62));
     placeCard(l.cardState, Px(100));
+
+    // Pied de fenêtre : bouton « À propos » à gauche, version centrée.
+    const int footerTop = height - margin - Px(22);
+    l.footer = {margin, footerTop, margin + cardW, footerTop + Px(22)};
+    l.aboutButton = {margin, footerTop, margin + Px(76), footerTop + Px(22)};
+    l.control[kIdAbout] = l.aboutButton;
 
     const int switchW = Px(48);
     const int switchH = Px(32);
@@ -927,6 +976,13 @@ void PaintWindow(HWND hwnd) {
         }
     }
 
+    // Numéro de version centré en pied de fenêtre.
+    {
+        RECT versionRect = L.footer;
+        DrawLabel(mem, L"v" WST_VERSION_WSTRING, versionRect, g.fontSmall,
+                  g.theme.muted, centered);
+    }
+
     BitBlt(dc, 0, 0, width, height, mem, 0, 0, SRCCOPY);
     SelectObject(mem, oldBitmap);
     DeleteObject(bitmap);
@@ -1020,6 +1076,7 @@ void Refresh() {
     setControlName(kIdLangAuto, T(L"Langue auto", L"Language auto"));
     setControlName(kIdLangFr, T(L"Langue française", L"French language"));
     setControlName(kIdLangEn, T(L"Langue anglaise", L"English language"));
+    setControlName(kIdAbout, T(L"À propos", L"About"));
     SetWindowTextW(g.window,
                    T(L"WindowShadowTuner — ombres des fenêtres",
                      L"WindowShadowTuner — window shadows"));
@@ -1143,6 +1200,7 @@ void CreateControls(HWND hwnd) {
         {kIdLangAuto, L"Langue auto"},
         {kIdLangFr, L"Langue française"},
         {kIdLangEn, L"Langue anglaise"},
+        {kIdAbout, L"À propos"},
     };
     for (const Def& def : defs) {
         g.controls[def.id] = MakeButton(inst, hwnd, def.id, def.name);
@@ -1401,6 +1459,8 @@ void OnCommand(int id, int code) {
         ToggleEnabled();
     } else if (id == kIdAutostart) {
         ToggleAutostart();
+    } else if (id == kIdAbout) {
+        ShowAbout();
     } else if (id == kIdIntDec) {
         AdjustValue(true, -kIntensityStep);
     } else if (id == kIdIntInc) {
@@ -1446,6 +1506,230 @@ void OnTimer() {
         RefreshAutostartState();
     }
     ReloadState();
+}
+
+// ---------------------------------------------------------------------------
+// Panneau « À propos »
+// ---------------------------------------------------------------------------
+int DrawAboutWrapped(HDC dc, const std::wstring& text, int x, int y, int width,
+                     HFONT font, COLORREF color) {
+    HGDIOBJ oldFont = SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, color);
+    RECT r = {x, y, x + width, y};
+    DrawTextW(dc, text.c_str(), static_cast<int>(text.size()), &r,
+              DT_LEFT | DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
+    const int h = r.bottom - r.top;
+    r = {x, y, x + width, y + h};
+    DrawTextW(dc, text.c_str(), static_cast<int>(text.size()), &r,
+              DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+    SelectObject(dc, oldFont);
+    return h;
+}
+
+void PaintAbout(HWND hwnd) {
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(hwnd, &ps);
+    RECT client;
+    GetClientRect(hwnd, &client);
+    const int width = client.right;
+    const int height = client.bottom;
+    if (width <= 0 || height <= 0) {
+        EndPaint(hwnd, &ps);
+        return;
+    }
+    HDC mem = CreateCompatibleDC(dc);
+    HBITMAP bitmap = CreateCompatibleBitmap(dc, width, height);
+    HGDIOBJ oldBitmap = SelectObject(mem, bitmap);
+    {
+        Graphics graphics(mem);
+        graphics.SetSmoothingMode(SmoothingModeAntiAlias);
+        graphics.SetPixelOffsetMode(PixelOffsetModeHalf);
+        SolidBrush background(GdiColor(g.theme.bg));
+        graphics.FillRectangle(&background, 0, 0, width, height);
+        DrawCard(graphics, client);
+    }
+    const int pad = Px(18);
+    const int textLeft = pad;
+    const int textWidth = width - 2 * pad;
+    int y = pad;
+
+    HFONT titleFont = MakeFont(Px(22), 700, L"Segoe UI");
+    RECT r = {textLeft, y, width - pad, y + Px(32)};
+    DrawLabel(mem, L"WindowShadowTuner", r, titleFont, g.theme.text,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    DeleteObject(titleFont);
+    y += Px(32);
+
+    r = {textLeft, y, width - pad, y + Px(20)};
+    DrawLabel(mem, std::wstring(L"Version ") + WST_VERSION_WSTRING, r,
+              g.fontSmall, g.theme.muted,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    y += Px(26);
+
+    y += DrawAboutWrapped(
+             mem,
+             T(L"Règle la taille/le flou et l'intensité des ombres natives "
+               L"des fenêtres de Windows 11.",
+               L"Tunes the size/blur and intensity of native Windows 11 "
+               L"window shadows."),
+             textLeft, y, textWidth, g.fontSmall, g.theme.text) +
+         Px(12);
+
+    r = {textLeft, y, width - pad, y + Px(20)};
+    DrawLabel(mem, T(L"Licence : GPL-3.0-or-later", L"License: GPL-3.0-or-later"),
+              r, g.fontSmall, g.theme.text,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    y += Px(20);
+    r = {textLeft, y, width - pad, y + Px(20)};
+    DrawLabel(mem, L"Copyright (C) 2026 Jean-Cyril Poiraud <jclgms@gmail.com>",
+              r, g.fontSmall, g.theme.text,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    y += Px(24);
+
+    {
+        HGDIOBJ oldFont = SelectObject(mem, g.fontSmall);
+        RECT measure = {0, 0, 0, 0};
+        DrawTextW(mem, kRepoUrl, -1, &measure,
+                  DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(mem, oldFont);
+        const int linkW = measure.right - measure.left;
+        g_aboutLink = {textLeft, y - Px(2), textLeft + linkW, y + Px(20)};
+        r = {textLeft, y, textLeft + linkW, y + Px(20)};
+        DrawLabel(mem, kRepoUrl, r, g.fontSmall, g.theme.accent,
+                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        HPEN pen = CreatePen(PS_SOLID, 1, g.theme.accent);
+        HGDIOBJ oldPen = SelectObject(mem, pen);
+        MoveToEx(mem, textLeft, y + Px(16), nullptr);
+        LineTo(mem, textLeft + linkW, y + Px(16));
+        SelectObject(mem, oldPen);
+        DeleteObject(pen);
+    }
+    y += Px(28);
+
+    DrawAboutWrapped(
+        mem,
+        T(L"Remerciements : HaVeN80 (mod Windhawk « Windows Shadows Tuner », "
+          L"GPL-3.0), MinHook de Tsuda Kageyu (BSD 2-Clause), Pillow.",
+          L"Acknowledgements: HaVeN80 (Windhawk mod \"Windows Shadows Tuner\", "
+          L"GPL-3.0), MinHook by Tsuda Kageyu (BSD 2-Clause), Pillow."),
+        textLeft, y, textWidth, g.fontLabel, g.theme.muted);
+
+    const int closeW = Px(92);
+    const int closeH = Px(30);
+    g_aboutClose = {width - pad - closeW, height - pad - closeH, width - pad,
+                    height - pad};
+    DrawActionButton(mem, g_aboutClose, T(L"Fermer", L"Close"), false);
+
+    BitBlt(dc, 0, 0, width, height, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, oldBitmap);
+    DeleteObject(bitmap);
+    DeleteDC(mem);
+    EndPaint(hwnd, &ps);
+}
+
+LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam,
+                              LPARAM lParam) {
+    switch (msg) {
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+        PaintAbout(hwnd);
+        return 0;
+    case WM_LBUTTONDOWN: {
+        POINT pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        if (PtInRect(&g_aboutClose, pt)) {
+            DestroyWindow(hwnd);
+        } else if (PtInRect(&g_aboutLink, pt)) {
+            ShellExecuteW(nullptr, L"open", kRepoUrl, nullptr, nullptr,
+                          SW_SHOWNORMAL);
+        }
+        return 0;
+    }
+    case WM_SETCURSOR:
+        if (LOWORD(lParam) == HTCLIENT) {
+            POINT pt;
+            GetCursorPos(&pt);
+            ScreenToClient(hwnd, &pt);
+            if (PtInRect(&g_aboutClose, pt) || PtInRect(&g_aboutLink, pt)) {
+                SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                return TRUE;
+            }
+        }
+        break;
+    case WM_KEYDOWN:
+        if (wParam == VK_ESCAPE || wParam == VK_RETURN) {
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        break;
+    case WM_CLOSE:
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_DESTROY:
+        g_aboutWindow = nullptr;
+        return 0;
+    default:
+        break;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+void ShowAbout() {
+    if (g_aboutWindow) {
+        SetForegroundWindow(g_aboutWindow);
+        return;
+    }
+    HINSTANCE inst = reinterpret_cast<HINSTANCE>(
+        GetWindowLongPtrW(g.window, GWLP_HINSTANCE));
+    RECT parent{};
+    GetWindowRect(g.window, &parent);
+    const int w = Px(430);
+    const int h = Px(380);
+    int x = parent.left + ((parent.right - parent.left) - w) / 2;
+    int y = parent.top + ((parent.bottom - parent.top) - h) / 2;
+    RECT work{};
+    if (MonitorWorkArea(MonitorFromWindow(g.window, MONITOR_DEFAULTTONEAREST),
+                        work)) {
+        if (x + w > work.right) {
+            x = work.right - w;
+        }
+        if (y + h > work.bottom) {
+            y = work.bottom - h;
+        }
+        if (x < work.left) {
+            x = work.left;
+        }
+        if (y < work.top) {
+            y = work.top;
+        }
+    }
+    EnableWindow(g.window, FALSE);
+    g_aboutWindow = CreateWindowExW(
+        WS_EX_DLGMODALFRAME, kAboutClass,
+        T(L"À propos de WindowShadowTuner", L"About WindowShadowTuner"),
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE, x, y, w, h, g.window,
+        nullptr, inst, nullptr);
+    if (!g_aboutWindow) {
+        EnableWindow(g.window, TRUE);
+        return;
+    }
+    ApplyDarkTitleBar(g_aboutWindow);
+    SetForegroundWindow(g_aboutWindow);
+    SetFocus(g_aboutWindow);
+    MSG msg{};
+    while (g_aboutWindow && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    if (g_aboutWindow) {
+        DestroyWindow(g_aboutWindow);
+    }
+    if (msg.message == WM_QUIT) {
+        PostQuitMessage(static_cast<int>(msg.wParam));
+    }
+    EnableWindow(g.window, TRUE);
+    SetForegroundWindow(g.window);
 }
 
 // ---------------------------------------------------------------------------
@@ -1511,6 +1795,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         if (id == kIdIntInc || id == kIdSizeInc) {
             DrawStepButton(item->hDC, item->rcItem, L"+", focus);
+            return TRUE;
+        }
+        if (id == kIdAbout) {
+            DrawActionButton(item->hDC, item->rcItem,
+                             T(L"À propos", L"About"), focus);
             return TRUE;
         }
         if (id >= kIdThemeAuto && id <= kIdThemeDark) {
@@ -1670,6 +1959,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         CloseHandle(mutex);
         return 1;
     }
+
+    WNDCLASSEXW aboutWc{};
+    aboutWc.cbSize = sizeof(aboutWc);
+    aboutWc.lpfnWndProc = AboutWndProc;
+    aboutWc.hInstance = instance;
+    aboutWc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    aboutWc.lpszClassName = kAboutClass;
+    aboutWc.hIcon = wc.hIcon;
+    aboutWc.hIconSm = wc.hIconSm;
+    RegisterClassExW(&aboutWc);
 
     const DWORD style =
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;

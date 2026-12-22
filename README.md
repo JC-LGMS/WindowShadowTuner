@@ -78,6 +78,10 @@ cd bin
   payload dans `dwm.exe` (`Absent`, `Démarrage`, `Hooks installés`, `Refusé`,
   `À recharger` si `bin\WindowShadowTunerPayload.dll` diffère de la copie
   chargée), réglage appliqué oui/non, version `uDWM` prise en charge.
+- **Pied de fenêtre** : bouton **À propos** (panneau modal avec nom, version,
+  description, licence GPL-3.0-or-later, copyright, lien cliquable vers le
+  dépôt GitHub, remerciements et bouton Fermer) et numéro de version centré
+  (`v1.0.<n>`).
 - Fermer la fenêtre quitte l'interface ; le payload continue de régler les
   ombres dans `dwm.exe`. Une deuxième exécution de l'interface ramène la
   fenêtre existante au premier plan. Les modifications faites par le CLI
@@ -104,6 +108,8 @@ cd bin
 .\WindowShadowTuner.exe language en                 # force l'anglais (UI + CLI)
 .\WindowShadowTuner.exe theme                       # thème de l'interface (auto/light/dark)
 .\WindowShadowTuner.exe theme dark                  # force le thème sombre (ou light, auto)
+.\WindowShadowTuner.exe version                     # version (alias : --version, -v)
+.\WindowShadowTuner.exe about                       # informations sur l'application
 .\WindowShadowTuner.exe reload                      # remplace le payload chargé par la version de bin\ (redémarre dwm.exe ; administrateur)
 .\WindowShadowTuner.exe selfcheck                   # auto-contrôle du CLI (sans dwm.exe ni registre)
 .\WindowShadowTuner.exe help                        # aide (aussi --help, -h, /?)
@@ -119,6 +125,15 @@ cd bin
   `HKCU\Software\WindowShadowTuner\GuiTheme` ; `theme` sans argument l'affiche,
   `theme auto|light|dark|status` (ou `clair`/`sombre`) le règle. L'interface
   ouverte le reprend au plus tard 10 s après (ou à la prochaine activation).
+- **Version automatique** : `build.cmd` appelle `tools\version.ps1`, qui génère
+  `build\Version.generated.h` à partir de Git : `1.0.<nombre de commits>` (avec
+  suffixe `-dirty` si des fichiers suivis sont modifiés localement). Aucun
+  numéro à modifier à la main : chaque commit poussé incrémente la version au
+  build suivant. Elle est affichée en pied d'interface, dans le panneau
+  À propos, dans `status`, `version`, `about` et dans les propriétés Windows des
+  exécutables (`FileVersion`/`ProductVersion`, ressource `.rc`). Un clone
+  superficiel doit contenir l'historique complet (`fetch-depth: 0`) pour un
+  numéro exact.
 - Les réglages (`Enabled`, `Intensity`, `Size`) sont enregistrés dans
   `HKCU\Software\WindowShadowTuner`. `apply` active le réglage ; `apply` sans
   option équivaut à `on`.
@@ -453,12 +468,14 @@ le payload **refuse de s'accrocher** (aucun crash) et le CLI affiche par exemple
 ```
 build.cmd                                    compilation (CLI, GUI, payload)
 src\WindowShadowShared.h                     état partagé, constantes uDWM (source unique)
+src\Version.h / build\Version.generated.h    version générée depuis Git (tools\version.ps1)
 src\AppCommon.h                              aides partagées CLI/interface (HKCU, langue, tâche, section)
 src\payload\WindowShadowTunerPayload.cpp     DLL injectée (hook uDWM)
 src\injector\WindowShadowTuner.cpp           CLI (réglage, injection, statut, reload, selfcheck)
 src\gui\WindowShadowTunerGui.cpp             interface graphique Win32/GDI+
-src\WindowShadowTuner.rc / .ico              icône de l'interface
+src\WindowShadowTuner.rc / .ico              icône et version des exécutables
 assets\appicon.png                           source 1024 px de l'icône
+tools\version.ps1                            génère la version automatique (git)
 tools\make_icon.py                           régénère l'icône (Pillow)
 tools\selfcheck.cpp / tools\selfcheck.cmd    auto-vérification du hook
 tools\resolve-symbol.cpp                     résolution PDB/RVA/prologue (DbgHelp)
