@@ -123,25 +123,69 @@ inline void MakeKeyedShadowColor(const float in[4], float out[4],
     std::memcpy(&out[2], &bits, sizeof(bits));
 }
 
+// Requête publiée par le CLI ou l'interface : bit 0 = activé, bits 1..9 =
+// intensité (0..300), bits 10..17 = taille (0..150). Une seule valeur 64 bits
+// écrite et relue atomiquement évite les lectures déchirées.
+inline LONG64 PackRequest(bool enabled, DWORD intensity, DWORD size) {
+    return static_cast<LONG64>((enabled ? 1ull : 0ull) |
+                               (static_cast<uint64_t>(intensity & 0x1FFu)
+                                << 1) |
+                               (static_cast<uint64_t>(size & 0xFFu) << 10));
+}
+
+inline void UnpackRequest(LONG64 packed, bool* enabled, DWORD* intensity,
+                          DWORD* size) {
+    const uint64_t bits = static_cast<uint64_t>(packed);
+    *enabled = (bits & 1u) != 0;
+    *intensity = static_cast<DWORD>((bits >> 1) & 0x1FFu);
+    *size = static_cast<DWORD>((bits >> 10) & 0xFFu);
+}
+
 // Disposition commune au CLI, à l'interface et au payload (même architecture
 // x64).
 struct SharedState {
     // Requête, écrite par le CLI ou l'interface puis publiée par
     // InterlockedIncrement sous le mutex kRequestMutexName.
     volatile LONG requestSeq;
-    DWORD enabled;      // 0 = ombres d'origine, 1 = réglage appliqué
-    DWORD intensity;    // % de l'opacité d'origine (0..kIntensityMax)
-    DWORD size;         // % de l'étendue et du flou d'origine (kSizeMin..kSizeMax)
+    volatile LONG64 request;   // wst::PackRequest (écrit atomiquement)
 
     // Réponse, écrite par le payload.
     volatile LONG ready;       // 0 = en cours, 1 = hooks installés, 2 = refusé
     volatile LONG appliedSeq;  // dernier requestSeq appliqué
-    // Écho de ce que le payload a réellement pris en compte (diagnostic/statut).
-    DWORD appliedEnabled;
-    DWORD appliedIntensity;
-    DWORD appliedSize;
-    DWORD refreshCount;        // nombre de bascules SPI_SETDROPSHADOW exécutées
+    // Incrémenté avant appliedSeq quand les échelles effectives ont changé :
+    // le processus appelant (CLI, interface, auto-test) bascule alors
+    // SPI_SETDROPSHADOW hors de dwm.exe, pour que la mort de DWM ne laisse
+    // jamais les ombres système désactivées.
+    volatile LONG refreshSeq;
     wchar_t message[240];      // état ou motif de refus
 };
+
+// Lecture simple (alignée 64 bits) : ne pas utiliser d'opération verrouillée
+// ici, l'interface mappe la section en lecture seule.
+inline LONG64 ReadRequest(const SharedState* shared) {
+    return shared->request;
+}
+
+inline LONG ReadRefreshSeq(const SharedState* shared) {
+    return shared->refreshSeq;
+}
+
+// Force DWM à reconstruire ses ombres en basculant brièvement « Afficher les
+// ombres sous les fenêtres » (sans fWinIni, donc sans écrire dans le profil).
+// Appelé par le processus appelant après acquittement, pas dans dwm.exe.
+inline bool RefreshDropShadowSetting() {
+    BOOL shadows = FALSE;
+    if (!SystemParametersInfoW(SPI_GETDROPSHADOW, 0, &shadows, 0) ||
+        !shadows) {
+        return false;
+    }
+    SystemParametersInfoW(SPI_SETDROPSHADOW, 0,
+                          reinterpret_cast<PVOID>(FALSE), 0);
+    // DWM libère ses ressources d'ombre au prochain rendu.
+    Sleep(300);
+    SystemParametersInfoW(SPI_SETDROPSHADOW, 0,
+                          reinterpret_cast<PVOID>(TRUE), 0);
+    return true;
+}
 
 }  // namespace wst

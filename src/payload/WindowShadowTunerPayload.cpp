@@ -11,9 +11,11 @@
 // réglage dans la couleur de bordure : DWM met les pinceaux en cache sans
 // inclure les paramètres d'ombre, et peut sinon resservir un pinceau calculé
 // avec d'anciennes valeurs (barres de titre sombres notamment). Pour que les
-// fenêtres déjà ouvertes reprennent les nouvelles valeurs, on force DWM à
-// reconstruire ses ombres en cache par une bascule rapide de
-// SPI_SETDROPSHADOW (sans écriture dans le profil).
+// fenêtres déjà ouvertes reprennent les nouvelles valeurs, le processus
+// appelant (CLI, interface, auto-test) bascule brièvement SPI_SETDROPSHADOW
+// après l'acquittement du payload : DWM reconstruit ses ombres. Ce n'est pas
+// fait dans dwm.exe, pour qu'un redémarrage de DWM ne laisse pas les ombres
+// système désactivées.
 //
 // L'idée du hook, la mise à l'échelle des paramètres et la méthode de
 // rafraîchissement sont adaptées du mod Windhawk « Windows Shadows Tuner » de
@@ -22,7 +24,6 @@
 // Licence : GPL-3.0-or-later (voir LICENSE).
 
 #include <windows.h>
-#include <unknwn.h>
 
 #include <algorithm>
 #include <atomic>
@@ -51,10 +52,9 @@ using GetBorderBrush_t =
     HRESULT(__cdecl*)(float, int, const void*, int, int, void*);
 GetBorderBrush_t g_getBorderBrushOriginal = nullptr;
 
-// Réglage appliqué, publié en une seule valeur atomique : bit 0 = activé,
-// bits 1..9 = intensité (0..300), bits 10..17 = taille (0..150). Échelles et
-// clé de cache en dérivent, donc un pinceau construit sous une clé utilise
-// toujours les paramètres de cette même clé.
+// Réglage appliqué, publié en une seule valeur atomique (mêmes bits que
+// wst::PackRequest) : échelles et clé de cache en dérivent, donc un pinceau
+// construit sous une clé utilise toujours les paramètres de cette même clé.
 std::atomic<uint64_t> g_applied{0};
 
 struct EffectiveScales {
@@ -62,18 +62,15 @@ struct EffectiveScales {
     float size;
 };
 
-uint64_t PackApplied(bool enabled, DWORD intensity, DWORD size) {
-    return (enabled ? 1ull : 0ull) |
-           (static_cast<uint64_t>(intensity) << 1) |
-           (static_cast<uint64_t>(size) << 10);
-}
-
 EffectiveScales EffectiveFromPacked(uint64_t packed) {
-    if ((packed & 1u) == 0) {
+    bool enabled = false;
+    DWORD intensity = 0;
+    DWORD size = 0;
+    wst::UnpackRequest(static_cast<LONG64>(packed), &enabled, &intensity,
+                       &size);
+    if (!enabled) {
         return {1.0f, 1.0f};
     }
-    const DWORD intensity = static_cast<DWORD>((packed >> 1) & 0x1FFu);
-    const DWORD size = static_cast<DWORD>((packed >> 10) & 0xFFu);
     return {intensity / 100.0f, size / 100.0f};
 }
 
@@ -113,9 +110,11 @@ HRESULT __cdecl GetBorderBrush_Hook(float radius, int dpi, const void* color,
     }
 
     const uint64_t applied = g_applied.load(std::memory_order_acquire);
-    const bool enabled = (applied & 1u) != 0;
-    const DWORD intensity = static_cast<DWORD>((applied >> 1) & 0x1FFu);
-    const DWORD size = static_cast<DWORD>((applied >> 10) & 0xFFu);
+    bool enabled = false;
+    DWORD intensity = 0;
+    DWORD size = 0;
+    wst::UnpackRequest(static_cast<LONG64>(applied), &enabled, &intensity,
+                       &size);
     const unsigned key = wst::ShadowCacheKey(enabled, intensity, size);
 
     float keyed[4];
@@ -139,45 +138,22 @@ HRESULT __cdecl GetBorderBrush_Hook(float radius, int dpi, const void* color,
 // ---------------------------------------------------------------------------
 // Réglage appliqué
 // ---------------------------------------------------------------------------
-// Inspiré de RequestDwmRefresh du mod : DWM ne recharge ses ressources
-// d'ombre qu'après un changement du réglage système. On bascule donc
-// brièvement « Afficher les ombres sous les fenêtres » (sans fWinIni, donc
-// sans écrire dans le profil) puis on le remet, uniquement s'il est actif.
-// Vrai si la bascule a été exécutée (réglage actif), faux si les ombres sont
-// désactivées globalement.
-bool RequestDwmRefresh() {
-    BOOL shadows = FALSE;
-    if (!SystemParametersInfoW(SPI_GETDROPSHADOW, 0, &shadows, 0) ||
-        !shadows) {
-        return false;
-    }
-
-    SystemParametersInfoW(SPI_SETDROPSHADOW, 0,
-                          reinterpret_cast<PVOID>(FALSE), 0);
-    // DWM libère ses ressources d'ombre au prochain rendu. Attendre assez
-    // longtemps pour que DWM traite le passage à FALSE même sous charge CPU
-    // (100 ms suffisaient à vide mais pas sous charge : ombres figées).
-    Sleep(300);
-    SystemParametersInfoW(SPI_SETDROPSHADOW, 0,
-                          reinterpret_cast<PVOID>(TRUE), 0);
-    return true;
-}
-
 // Publie le réglage (échelles et clé de cache) ; retourne true si les valeurs
-// effectives ont changé (il faut alors reconstruire les ombres via DWM).
+// effectives ont changé. La reconstruction des ombres n'est pas faite ici :
+// le processus appelant bascule SPI_SETDROPSHADOW après l'acquittement, ce
+// qui évite de laisser les ombres système désactivées si dwm.exe meurt.
 bool ApplyRequestedScales(wst::SharedState* shared) {
-    const bool enabled = shared->enabled != 0;
-    const DWORD intensity = std::clamp(shared->intensity, wst::kIntensityMin,
-                                       wst::kIntensityMax);
-    const DWORD size =
-        std::clamp(shared->size, wst::kSizeMin, wst::kSizeMax);
+    bool enabled = false;
+    DWORD intensity = 0;
+    DWORD size = 0;
+    wst::UnpackRequest(wst::ReadRequest(shared), &enabled, &intensity, &size);
+    intensity = std::clamp(intensity, wst::kIntensityMin, wst::kIntensityMax);
+    size = std::clamp(size, wst::kSizeMin, wst::kSizeMax);
 
-    const uint64_t next = PackApplied(enabled, intensity, size);
+    const uint64_t next =
+        static_cast<uint64_t>(wst::PackRequest(enabled, intensity, size));
     const uint64_t previous =
         g_applied.exchange(next, std::memory_order_acq_rel);
-    shared->appliedEnabled = enabled ? 1 : 0;
-    shared->appliedIntensity = intensity;
-    shared->appliedSize = size;
     const EffectiveScales oldScales = EffectiveFromPacked(previous);
     const EffectiveScales newScales = EffectiveFromPacked(next);
     return oldScales.opacity != newScales.opacity ||
@@ -330,17 +306,17 @@ DWORD WINAPI WorkerThread(LPVOID) {
 
     // État initial puis publication. L'ordre importe : le CLI et l'interface
     // attendent appliedSeq == requestSeq avant de considérer le réglage
-    // appliqué. La reconstruction des ombres (≈ 300 ms) est lancée après
-    // l'ack, pour ne pas bloquer inutilement l'appelant.
+    // appliqué, et lisent refreshSeq pour savoir s'ils doivent faire la
+    // bascule SPI_SETDROPSHADOW de leur côté.
     LONG seq = InterlockedCompareExchange(&shared->requestSeq, 0, 0);
     const bool initialChanged = ApplyRequestedScales(shared);
+    if (initialChanged) {
+        InterlockedIncrement(&shared->refreshSeq);
+    }
     InterlockedExchange(&shared->appliedSeq, seq);
     _snwprintf_s(shared->message, ARRAYSIZE(shared->message), _TRUNCATE,
                  L"uDWM %s", wst::kUdwmVersion);
     InterlockedExchange(&shared->ready, 1);
-    if (initialChanged && RequestDwmRefresh()) {
-        InterlockedIncrement(&shared->refreshCount);
-    }
 
     LONG lastSeq = seq;
     for (;;) {
@@ -356,11 +332,11 @@ DWORD WINAPI WorkerThread(LPVOID) {
             continue;
         }
         const bool changed = ApplyRequestedScales(shared);
+        if (changed) {
+            InterlockedIncrement(&shared->refreshSeq);
+        }
         InterlockedExchange(&shared->appliedSeq, seq);
         lastSeq = seq;
-        if (changed && RequestDwmRefresh()) {
-            InterlockedIncrement(&shared->refreshCount);
-        }
     }
 }
 

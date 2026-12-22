@@ -388,9 +388,8 @@ struct RequestLock {
 inline LONG PublishShared(wst::SharedState* shared, DWORD enabled,
                           DWORD intensity, DWORD size) {
     RequestLock lock;
-    shared->enabled = enabled;
-    shared->intensity = intensity;
-    shared->size = size;
+    InterlockedExchange64(&shared->request,
+                          wst::PackRequest(enabled != 0, intensity, size));
     const LONG seq = InterlockedIncrement(&shared->requestSeq);
     HANDLE notify = OpenEventW(EVENT_MODIFY_STATE, FALSE, wst::kEventName);
     if (notify) {

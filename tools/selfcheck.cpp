@@ -49,15 +49,33 @@ bool WaitApplied(const wst::SharedState* shared, LONG seq, DWORD timeoutMs) {
     return true;
 }
 
-void Request(wst::SharedState* shared, DWORD enabled, DWORD intensity,
-             DWORD size) {
-    shared->enabled = enabled;
-    shared->intensity = intensity;
-    shared->size = size;
-    InterlockedIncrement(&shared->requestSeq);
+struct PendingRequest {
+    LONG refreshBefore = 0;
+    LONG seq = 0;
+};
+
+PendingRequest Request(wst::SharedState* shared, DWORD enabled,
+                      DWORD intensity, DWORD size) {
+    PendingRequest req;
+    req.refreshBefore = wst::ReadRefreshSeq(shared);
+    InterlockedExchange64(&shared->request,
+                          wst::PackRequest(enabled != 0, intensity, size));
+    req.seq = InterlockedIncrement(&shared->requestSeq);
     if (g_notify) {
         SetEvent(g_notify);
     }
+    return req;
+}
+
+bool WaitAppliedAndRefresh(wst::SharedState* shared,
+                           const PendingRequest& req, DWORD timeoutMs) {
+    if (!WaitApplied(shared, req.seq, timeoutMs)) {
+        return false;
+    }
+    if (wst::ReadRefreshSeq(shared) != req.refreshBefore) {
+        wst::RefreshDropShadowSetting();
+    }
+    return true;
 }
 
 struct Sample {
@@ -167,6 +185,22 @@ int wmain(int argc, wchar_t** argv) {
               memcmp(typical, keyed, 3 * sizeof(float)) != 0,
           L"couleur codée : écart visuel négligeable");
 
+    bool packOk = true;
+    for (DWORD i = 0; i <= wst::kIntensityMax; i += 37) {
+        for (DWORD z = wst::kSizeMin; z <= wst::kSizeMax; z += 25) {
+            bool enabled = false;
+            DWORD outIntensity = 0;
+            DWORD outSize = 0;
+            wst::UnpackRequest(wst::PackRequest(true, i, z), &enabled,
+                               &outIntensity, &outSize);
+            packOk = packOk && enabled && outIntensity == i && outSize == z;
+            wst::UnpackRequest(wst::PackRequest(false, i, z), &enabled,
+                               &outIntensity, &outSize);
+            packOk = packOk && !enabled && outIntensity == i && outSize == z;
+        }
+    }
+    Check(packOk, L"PackRequest/UnpackRequest : aller-retour exact");
+
     SetLastError(0);
     HANDLE mapping = CreateFileMappingW(
         INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
@@ -202,7 +236,7 @@ int wmain(int argc, wchar_t** argv) {
             L"/ %.3f\n",
             base.r1, base.r2, base.a1, base.a2);
 
-    Request(shared, 1, 50, 120);
+    const PendingRequest initial = Request(shared, 1, 50, 120);
     if (!LoadLibraryW(payloadPath)) {
         wprintf(L"Payload : chargement impossible (erreur %lu)\n",
                 GetLastError());
@@ -222,7 +256,17 @@ int wmain(int argc, wchar_t** argv) {
         return 1;
     }
     wprintf(L"Payload prêt : %s\n", shared->message);
-    Check(WaitApplied(shared, 1, 3000), L"requête initiale appliquée");
+    // MinHook doit avoir remplacé le début des deux fonctions ciblées.
+    Check(memcmp(udwmBase + wst::kUdwmGetShadowParametersRva,
+                 wst::kUdwmExpectedPrologue,
+                 sizeof(wst::kUdwmExpectedPrologue)) != 0,
+          L"hook GetShadowParameters installé");
+    Check(memcmp(udwmBase + wst::kUdwmGetBorderBrushRva,
+                 wst::kUdwmExpectedBorderBrushPrologue,
+                 sizeof(wst::kUdwmExpectedBorderBrushPrologue)) != 0,
+          L"hook GetBorderBrush installé");
+    Check(WaitAppliedAndRefresh(shared, initial, 3000),
+          L"requête initiale appliquée");
 
     Sample s = Call(fn);
     Check(CheckScaled(s, base, 1.20f, 0.50f),
@@ -230,23 +274,24 @@ int wmain(int argc, wchar_t** argv) {
     wprintf(L"    rayons %.3f / %.3f, opacités %.3f / %.3f\n", s.r1, s.r2,
             s.a1, s.a2);
 
-    Request(shared, 0, 50, 120);
-    Check(WaitApplied(shared, 2, 3000), L"requête « désactivé » appliquée");
+    PendingRequest req = Request(shared, 0, 50, 120);
+    Check(WaitAppliedAndRefresh(shared, req, 3000),
+          L"requête « désactivé » appliquée");
     s = Call(fn);
     Check(CheckScaled(s, base, 1.0f, 1.0f), L"désactivé : valeurs d'origine");
     wprintf(L"    rayons %.3f / %.3f, opacités %.3f / %.3f\n", s.r1, s.r2,
             s.a1, s.a2);
 
-    Request(shared, 1, 0, 50);
-    Check(WaitApplied(shared, 3, 3000),
+    req = Request(shared, 1, 0, 50);
+    Check(WaitAppliedAndRefresh(shared, req, 3000),
           L"requête « 0 %, taille 50 % » appliquée");
     s = Call(fn);
     Check(CheckScaled(s, base, 0.50f, 0.0f), L"intensité 0 %, taille 50 %");
     wprintf(L"    rayons %.3f / %.3f, opacités %.3f / %.3f\n", s.r1, s.r2,
             s.a1, s.a2);
 
-    Request(shared, 1, 300, 150);
-    Check(WaitApplied(shared, 4, 3000),
+    req = Request(shared, 1, 300, 150);
+    Check(WaitAppliedAndRefresh(shared, req, 3000),
           L"requête « 300 %, taille 150 % » appliquée");
     s = Call(fn);
     Check(CheckScaled(s, base, 1.50f, 3.0f),
@@ -254,25 +299,14 @@ int wmain(int argc, wchar_t** argv) {
     wprintf(L"    rayons %.3f / %.3f, opacités %.3f / %.3f\n", s.r1, s.r2,
             s.a1, s.a2);
 
-    Request(shared, 1, 300, 0);
-    Check(WaitApplied(shared, 5, 3000),
+    req = Request(shared, 1, 300, 0);
+    Check(WaitAppliedAndRefresh(shared, req, 3000),
           L"requête « 300 %, taille 0 % » appliquée");
     s = Call(fn);
     Check(CheckScaled(s, base, 0.0f, 3.0f),
           L"intensité 300 %, taille 0 % (rayons nuls, opacités bornées à 1)");
     wprintf(L"    rayons %.3f / %.3f, opacités %.3f / %.3f\n", s.r1, s.r2,
             s.a1, s.a2);
-
-    // Le payload bascule SPI_SETDROPSHADOW dans son thread de travail, après
-    // l'acquittement : laisser la bascule se terminer avant de quitter, sinon
-    // le processus de test peut mourir pendant la phase « ombres coupées » et
-    // les laisser désactivées dans la session.
-    Sleep(700);
-    BOOL shadows = FALSE;
-    if (SystemParametersInfoW(SPI_GETDROPSHADOW, 0, &shadows, 0) && !shadows) {
-        SystemParametersInfoW(SPI_SETDROPSHADOW, 0,
-                              reinterpret_cast<PVOID>(TRUE), 0);
-    }
 
     if (g_failures == 0) {
         wprintf(L"Self-check OK\n");

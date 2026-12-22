@@ -179,6 +179,25 @@ struct RuntimeState {
     wchar_t message[240] = L"";
 };
 
+volatile LONG g_pendingRefreshes = 0;
+
+DWORD WINAPI RefreshShadowThreadProc(LPVOID) {
+    wst::RefreshDropShadowSetting();
+    InterlockedDecrement(&g_pendingRefreshes);
+    return 0;
+}
+
+void StartShadowRefresh() {
+    InterlockedIncrement(&g_pendingRefreshes);
+    HANDLE thread = CreateThread(nullptr, 0, RefreshShadowThreadProc, nullptr,
+                                 0, nullptr);
+    if (thread) {
+        CloseHandle(thread);
+    } else {
+        InterlockedDecrement(&g_pendingRefreshes);
+    }
+}
+
 bool ReadRuntime(RuntimeState& out) {
     out = RuntimeState{};
     HANDLE mapping =
@@ -193,9 +212,14 @@ bool ReadRuntime(RuntimeState& out) {
         out.ready = shared->ready;
         out.appliedSeq = shared->appliedSeq;
         out.requestSeq = shared->requestSeq;
-        out.sharedEnabled = shared->enabled;
-        out.sharedIntensity = shared->intensity;
-        out.sharedSize = shared->size;
+        bool enabled = false;
+        DWORD intensity = wst::kDefaultIntensity;
+        DWORD size = wst::kDefaultSize;
+        wst::UnpackRequest(wst::ReadRequest(shared), &enabled, &intensity,
+                           &size);
+        out.sharedEnabled = enabled ? 1 : 0;
+        out.sharedIntensity = intensity;
+        out.sharedSize = size;
         wcsncpy_s(out.message, shared->message, _TRUNCATE);
         UnmapViewOfFile(shared);
     }
@@ -227,6 +251,7 @@ PublishResult PublishToPayload(const Config& cfg, DWORD timeoutMs) {
         CloseHandle(mapping);
         return PublishResult::NotFound;
     }
+    const LONG refreshBefore = wst::ReadRefreshSeq(shared);
     const LONG seq = PublishShared(
         shared, cfg.enabled ? 1 : 0,
         static_cast<DWORD>(ClampInt(cfg.intensity,
@@ -235,8 +260,13 @@ PublishResult PublishToPayload(const Config& cfg, DWORD timeoutMs) {
         static_cast<DWORD>(ClampInt(cfg.size, static_cast<int>(wst::kSizeMin),
                                     static_cast<int>(wst::kSizeMax))));
     const bool applied = WaitApplied(shared, seq, timeoutMs);
+    const bool changed =
+        applied && wst::ReadRefreshSeq(shared) != refreshBefore;
     UnmapViewOfFile(shared);
     CloseHandle(mapping);
+    if (changed) {
+        StartShadowRefresh();
+    }
     return applied ? PublishResult::Ok : PublishResult::Timeout;
 }
 
@@ -323,6 +353,8 @@ struct App {
     UiState lastState;
     bool hasLastState = false;
     ULONGLONG lastThemeCheckMs = 0;
+    ULONGLONG lastPayloadCheckMs = 0;
+    bool payloadChecked = false;
 };
 
 App g;
@@ -395,22 +427,30 @@ void ShowError(const wchar_t* text) {
 // Lance WindowShadowTuner.exe élevé (verb « runas ») et attend sa fin.
 bool RunCliElevated(const std::wstring& exePath, const wchar_t* args,
                     DWORD* exitCode, DWORD* shellError) {
+    const std::wstring dir = ModuleDir();
     SHELLEXECUTEINFOW sei{};
     sei.cbSize = sizeof(sei);
     sei.fMask = SEE_MASK_NOCLOSEPROCESS;
     sei.lpVerb = L"runas";
     sei.lpFile = exePath.c_str();
     sei.lpParameters = args;
-    sei.lpDirectory = ModuleDir().c_str();
+    sei.lpDirectory = dir.c_str();
     sei.nShow = SW_SHOWNORMAL;
     if (!ShellExecuteExW(&sei) || !sei.hProcess) {
         *shellError = GetLastError();
         return false;
     }
     *shellError = 0;
-    WaitForSingleObject(sei.hProcess, 30000);
-    DWORD code = 0;
-    GetExitCodeProcess(sei.hProcess, &code);
+    const DWORD wait = WaitForSingleObject(sei.hProcess, 60000);
+    DWORD code = 1;
+    if (wait == WAIT_TIMEOUT) {
+        // Toujours en cours (PowerShell lent...) : ne pas faire croire à un
+        // échec, l'appelant ne doit pas annuler l'état enregistré.
+        code = 0;
+    } else if (wait != WAIT_OBJECT_0 ||
+               !GetExitCodeProcess(sei.hProcess, &code)) {
+        code = 1;
+    }
     CloseHandle(sei.hProcess);
     *exitCode = code;
     return true;
@@ -668,8 +708,11 @@ std::wstring CardSubtitle() {
         return text;
     }
     if (g.rt.mappingPresent && g.rt.ready == 2) {
-        return T(L"Payload refusé : uDWM.dll non prise en charge (voir README).",
-                 L"Payload refused: unsupported uDWM.dll (see README).");
+        if (g.rt.message[0]) {
+            return g.rt.message;
+        }
+        return T(L"Payload refusé (uDWM.dll non prise en charge, voir README).",
+                 L"Payload refused (unsupported uDWM.dll, see README).");
     }
     if (g.cfg.enabled) {
         return T(L"Enregistré mais non appliqué : activez pour injecter dans "
@@ -865,7 +908,7 @@ void PaintWindow(HWND hwnd) {
              applied ? T(L"Oui", L"Yes") : T(L"Non", L"No"),
              applied ? g.theme.text : g.theme.muted},
             {L"uDWM",
-             g.rt.mappingPresent && g.rt.ready == 1 ? L"10.0.26100.9949"
+             g.rt.mappingPresent && g.rt.ready == 1 ? wst::kUdwmVersion
                                                     : L"—",
              g.rt.mappingPresent && g.rt.ready == 1 ? g.theme.green
                                                     : g.theme.muted},
@@ -999,7 +1042,15 @@ void ReloadState() {
     g.cfg = LoadConfig();
     ReadRuntime(g.rt);
     ReloadLanguage();
-    RefreshPayloadStale();
+    // Comparer les deux DLL payload coûte ~260 Ko de lecture : inutile de le
+    // refaire à chaque tick d'une seconde, les fichiers ne changent qu'après
+    // une compilation ou un reload.
+    const ULONGLONG now = GetTickCount64();
+    if (!g.payloadChecked || now - g.lastPayloadCheckMs >= 10000) {
+        g.payloadChecked = true;
+        g.lastPayloadCheckMs = now;
+        RefreshPayloadStale();
+    }
     Refresh();
 }
 
@@ -1151,7 +1202,12 @@ void AdjustValue(bool adjustIntensity, int delta) {
                             static_cast<int>(wst::kSizeMax));
     }
     g.cfg = cfg;
-    SaveConfig(g.cfg);
+    if (!SaveConfig(g.cfg)) {
+        ShowError(T(L"Impossible d'enregistrer le réglage dans HKCU.",
+                    L"Unable to save the setting in HKCU."));
+        ReloadState();
+        return;
+    }
     ReadRuntime(g.rt);
     if (g.rt.mappingPresent && g.rt.ready == 1) {
         if (PublishToPayload(g.cfg, 1500) == PublishResult::Timeout) {
@@ -1170,7 +1226,12 @@ void ToggleEnabled() {
         // Désactivation : immédiate, sans élévation.
         g.cfg = LoadConfig();
         g.cfg.enabled = false;
-        SaveConfig(g.cfg);
+        if (!SaveConfig(g.cfg)) {
+            ShowError(T(L"Impossible d'enregistrer le réglage dans HKCU.",
+                        L"Unable to save the setting in HKCU."));
+            ReloadState();
+            return;
+        }
         if (g.rt.mappingPresent && g.rt.ready == 1) {
             PublishToPayload(g.cfg, 1500);
         }
@@ -1200,7 +1261,12 @@ void ToggleEnabled() {
     if (g.rt.mappingPresent && g.rt.ready == 1) {
         // Payload déjà chargé : application directe, sans élévation.
         g.cfg.enabled = true;
-        SaveConfig(g.cfg);
+        if (!SaveConfig(g.cfg)) {
+            ShowError(T(L"Impossible d'enregistrer le réglage dans HKCU.",
+                        L"Unable to save the setting in HKCU."));
+            ReloadState();
+            return;
+        }
         if (PublishToPayload(g.cfg, 2000) == PublishResult::Timeout) {
             ShowError(T(L"Le payload n'a pas confirmé le réglage (délai "
                         L"dépassé).",
@@ -1214,7 +1280,12 @@ void ToggleEnabled() {
     // Payload absent (démarrage de Windows, redémarrage de DWM) : l'injection
     // exige l'élévation, on passe par le CLI « on » (invite UAC).
     g.cfg.enabled = true;
-    SaveConfig(g.cfg);
+    if (!SaveConfig(g.cfg)) {
+        ShowError(T(L"Impossible d'enregistrer le réglage dans HKCU.",
+                    L"Unable to save the setting in HKCU."));
+        ReloadState();
+        return;
+    }
     const std::wstring cli = ModuleDir() + L"WindowShadowTuner.exe";
     if (GetFileAttributesW(cli.c_str()) == INVALID_FILE_ATTRIBUTES) {
         g.cfg.enabled = false;
@@ -1341,16 +1412,24 @@ void OnCommand(int id, int code) {
     } else if (id >= kIdThemeAuto && id <= kIdThemeDark) {
         const int mode = id - kIdThemeAuto;
         if (mode != g.themeMode) {
+            if (!WriteDword(L"GuiTheme", static_cast<DWORD>(mode))) {
+                ShowError(T(L"Impossible d'enregistrer le thème dans HKCU.",
+                            L"Unable to save the theme in HKCU."));
+                return;
+            }
             g.themeMode = mode;
-            WriteDword(L"GuiTheme", static_cast<DWORD>(mode));
             RefreshTheme();
             ReloadState();
         }
     } else if (id >= kIdLangAuto && id <= kIdLangEn) {
         const int mode = id - kIdLangAuto;
         if (mode != g_langMode) {
+            if (!WriteDword(L"Language", static_cast<DWORD>(mode))) {
+                ShowError(T(L"Impossible d'enregistrer la langue dans HKCU.",
+                            L"Unable to save the language in HKCU."));
+                return;
+            }
             g_langMode = mode;
-            WriteDword(L"Language", static_cast<DWORD>(mode));
             g_english = ResolveEnglish(mode);
             g.hasLastState = false;
             Refresh();
@@ -1486,6 +1565,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     case WM_DESTROY: {
         KillTimer(hwnd, kTimerId);
+        // Laisse les bascules SPI_SETDROPSHADOW en cours se terminer (≈300 ms
+        // max) pour ne pas laisser les ombres système désactivées.
+        for (int i = 0;
+             i < 100 && InterlockedCompareExchange(&g_pendingRefreshes, 0, 0) > 0;
+             ++i) {
+            Sleep(10);
+        }
         WINDOWPLACEMENT wp{};
         wp.length = sizeof(wp);
         if (GetWindowPlacement(hwnd, &wp)) {

@@ -102,16 +102,23 @@ cd bin
 .\WindowShadowTuner.exe language auto               # suit la langue d'affichage de Windows
 .\WindowShadowTuner.exe language fr                 # force le français (interface + CLI)
 .\WindowShadowTuner.exe language en                 # force l'anglais (UI + CLI)
+.\WindowShadowTuner.exe theme                       # thème de l'interface (auto/light/dark)
+.\WindowShadowTuner.exe theme dark                  # force le thème sombre (ou light, auto)
 .\WindowShadowTuner.exe reload                      # remplace le payload chargé par la version de bin\ (redémarre dwm.exe ; administrateur)
 .\WindowShadowTuner.exe selfcheck                   # auto-contrôle du CLI (sans dwm.exe ni registre)
+.\WindowShadowTuner.exe help                        # aide (aussi --help, -h, /?)
 ```
 
 - La langue (0 auto, 1 français, 2 anglais) est enregistrée dans
   `HKCU\Software\WindowShadowTuner\Language` (défaut : auto). En mode auto, la
   langue est le français si la langue d'affichage de Windows est le français,
   l'anglais sinon. `language` sans argument affiche le mode et la langue
-  effective ; la sortie du CLI (y compris `help` implicite, erreurs, `status`,
+  effective ; la sortie du CLI (y compris `help`, erreurs, `status`,
   `autostart`) suit la langue courante.
+- Le thème de l'interface (0 auto, 1 clair, 2 sombre) est enregistré dans
+  `HKCU\Software\WindowShadowTuner\GuiTheme` ; `theme` sans argument l'affiche,
+  `theme auto|light|dark|status` (ou `clair`/`sombre`) le règle. L'interface
+  ouverte le reprend au plus tard 10 s après (ou à la prochaine activation).
 - Les réglages (`Enabled`, `Intensity`, `Size`) sont enregistrés dans
   `HKCU\Software\WindowShadowTuner`. `apply` active le réglage ; `apply` sans
   option équivaut à `on`.
@@ -180,17 +187,23 @@ appliquée.
      de 16 bits propre au réglage (écart visuel négligeable). Chaque réglage a
      ainsi sa propre entrée de cache ; à 100 %/100 % ou désactivé, la clé est
      nulle et la couleur d'origine est transmise telle quelle.
-4. Pour appliquer le réglage aux fenêtres existantes, le payload bascule
+4. Pour appliquer le réglage aux fenêtres existantes, le processus appelant
+   (CLI, interface ou auto-test), après l'acquittement du payload, bascule
    `SPI_SETDROPSHADOW` (FALSE puis TRUE après 300 ms, sans `fWinIni`, donc
-   sans écrire dans le profil) : DWM reconstruit ses ombres et redemande ses
-   pinceaux, qui retombent sur la clé du réglage courant. Le mod d'origine
-   utilise la même bascule.
+   sans écrire dans le profil) si `refreshSeq` a changé : DWM reconstruit ses
+   ombres et redemande ses pinceaux, qui retombent sur la clé du réglage
+   courant. La bascule n'est pas faite dans `dwm.exe` : un `reload` ou un
+   crash de DWM ne peut donc plus laisser « Afficher les ombres sous les
+   fenêtres » désactivé.
 5. Le payload répond dans la section (état prêt, séquence appliquée, message
    ou motif de refus). Entre deux réglages il est endormi
    (`WaitForSingleObject` sur l'événement) : aucun réveil périodique dans
-   `dwm.exe`. À chaque réveil il applique les échelles, publie `appliedSeq`,
-   puis lance la reconstruction des ombres (≈ 300 ms) **après** l'acquittement.
-   Repli si l'événement est absent : interrogation toutes les 100 ms.
+   `dwm.exe`. À chaque réveil il applique les échelles, incrémente `refreshSeq`
+   si les valeurs effectives changent, puis publie `appliedSeq`. Chaque
+   publication (réglage et `appliedSeq`) est atomique (une seule valeur 64 bits
+   pour `enabled`/`intensité`/`taille`), donc pas de lecture déchirée entre
+   CLI et interface. Repli si l'événement est absent : interrogation toutes
+   les 100 ms.
 6. `off` met `enabled = 0` : le hook laisse passer les valeurs d'origine, la
    clé de cache redevient nulle et DWM reconstruit les ombres normales. Les
    hooks restent posés jusqu'au redémarrage de DWM, sans effet.
@@ -202,11 +215,11 @@ appliquée.
    `ShellExecuteEx` (`runas`), attend sa fin et relit l'état ; si le CLI échoue
    alors que le payload est en fait actif, l'interface resynchronise `Enabled=1`
    au lieu de désactiver le réglage. Un timer d'une seconde recharge HKCU, la
-   section, la langue et l'état du binaire chargé ; le thème et l'état de la
-   tâche planifiée (XML de la tâche) sont revérifiés toutes les 10 s et sur
-   activation de fenêtre ; la position de la fenêtre est enregistrée à la
-   fermeture. L'interface n'est pas résidente : sa fermeture ne retire pas le
-   payload.
+   section et la langue ; l'état du binaire chargé est revérifié toutes les
+   10 s (comme le thème et l'état de la tâche planifiée, lu dans le XML de la
+   tâche) et sur activation de fenêtre ; la position de la fenêtre est
+   enregistrée à la fermeture. L'interface n'est pas résidente : sa fermeture
+   ne retire pas le payload.
 8. Démarrage avec Windows : `autostart on` enregistre (une fois élevé, via les
    cmdlets `ScheduledTasks` de PowerShell) une tâche planifiée
    `WindowShadowTuner` déclenchée à l'ouverture de session de l'utilisateur
@@ -220,13 +233,14 @@ appliquée.
    (`%SystemRoot%\System32\Tasks\WindowShadowTuner`, repli `schtasks /Query`) et
    distinguent une tâche activée, désactivée, périmée (autre chemin) ou absente.
 9. Optimisations : le payload ne se réveille plus 10 fois par seconde dans
-   `dwm.exe` (aucun réveil au repos, réveil par événement) ; une requête est
-   acquittée avant les ≈ 300 ms de reconstruction des ombres, donc les clics
-   −/+ de l'interface ne bloquent plus pendant cette reconstruction ;
-   l'interface ne lance plus de processus pour suivre l'état de la tâche
-   planifiée (lecture directe du XML local) ; CLI et interface sondent les
-   séquences toutes les 5 ms au lieu de 25 ms. Mesure avant optimisation :
-   150 à 220 ms de blocage par clic −/+.
+   `dwm.exe` (aucun réveil au repos, réveil par événement) ; l'interface fait
+   la bascule `SPI_SETDROPSHADOW` (≈ 300 ms) dans un thread de fond, donc les
+   clics −/+ ne bloquent pas pendant cette reconstruction ; le CLI, lui,
+   attend la fin de la bascule avant de rendre la main ; l'interface ne lance
+   plus de processus pour suivre l'état de la tâche planifiée (lecture directe
+   du XML local) ; CLI et interface sondent les séquences toutes les 5 ms au
+   lieu de 25 ms. Mesure avant optimisation : 150 à 220 ms de blocage par
+   clic −/+.
 10. Mise à jour du payload : `status`, `on`/`apply` et l'interface comparent
     `bin\WindowShadowTunerPayload.dll` à la copie de `%ProgramData%` réellement
     chargée par `dwm.exe` (comparaison octet par octet). En cas de différence,
@@ -273,15 +287,17 @@ Le test charge `uDWM.dll` et le payload dans son propre processus, vérifie que
 `uDWM.dll` correspond aux constantes partagées de `WindowShadowShared.h`
 (horodatage, taille d'image et prologues de `GetShadowParameters` et
 `GetBorderBrush`), contrôle la clé de cache (nulle pour l'ombre d'origine,
-unique sur 16 bits pour tous les réglages) et la couleur codée (distincte de
-l'entrée, écart visuel négligeable, entrée jamais modifiée), crée la section et
-l'événement de réveil, pilote la section comme le CLI (en signalant
-l'événement à chaque requête) et appelle `GetShadowParameters` pour vérifier
-les valeurs mises à l'échelle (50 %/120 %, désactivé, 0 %/50 %, 300 %/150 %,
-300 %/0 % avec opacités bornées à 1). Il refuse de s'exécuter si un payload tourne déjà
-dans la session (section déjà créée). Comme le payload réel, il bascule
-brièvement le réglage système des ombres le temps du test, puis attend la fin
-de cette bascule avant de quitter pour ne pas laisser les ombres coupées.
+unique sur 16 bits pour tous les réglages), la couleur codée (distincte de
+l'entrée, écart visuel négligeable, entrée jamais modifiée) et l'aller-retour
+`PackRequest`/`UnpackRequest`, crée la section et l'événement de réveil, pilote
+la section comme le CLI (en signalant l'événement à chaque requête) et appelle
+`GetShadowParameters` pour vérifier les valeurs mises à l'échelle (50 %/120 %,
+désactivé, 0 %/50 %, 300 %/150 %, 300 %/0 % avec opacités bornées à 1). Il
+contrôle aussi que MinHook a bien remplacé le début des deux fonctions ciblées.
+Il refuse de s'exécuter si un payload tourne déjà dans la session (section déjà
+créée). Pour chaque requête, il effectue lui-même la bascule
+`SPI_SETDROPSHADOW` de façon synchrone (comme le CLI), sans laisser de bascule
+en cours à sa sortie.
 
 Le CLI a son propre auto-contrôle, sans toucher à `dwm.exe` ni au registre :
 
@@ -291,7 +307,8 @@ Le CLI a son propre auto-contrôle, sans toucher à `dwm.exe` ni au registre :
 
 Il vérifie l'analyse des nombres (`ParseDword`), les bornes d'intensité et de
 taille/flou, la normalisation de la configuration, la résolution de langue
-(`fr`, `en`, mode invalide), l'échappement PowerShell (`PsSingleQuote`) et la
+(`fr`, `en`, mode invalide), l'analyse du thème (`auto`, `light`, `dark`,
+`clair`, `sombre`, invalide), l'échappement PowerShell (`PsSingleQuote`) et la
 lecture du XML d'une tâche planifiée (activée, désactivée, périmée, absente,
 entités XML).
 
@@ -393,10 +410,11 @@ le payload **refuse de s'accrocher** (aucun crash) et le CLI affiche par exemple
   lire/modifier la requête, signaler l'événement ou prendre le mutex pendant
   que le payload tourne (réglage purement cosmétique).
 - Auto-contrôles : `WindowShadowTuner.exe selfcheck` couvre l'analyse des
-  arguments, les bornes, la normalisation, la langue, `PsSingleQuote` et la
-  lecture du XML de tâche ; `tools\selfcheck.cmd` couvre les deux hooks, les
-  échelles, la clé de cache et la couleur codée (il refuse si un payload
-  tourne). Ni l'injection réelle ni la
+  arguments, les bornes, la normalisation, la langue, le thème,
+  `PsSingleQuote` et la lecture du XML de tâche ; `tools\selfcheck.cmd` couvre
+  les deux hooks (prologues et début des fonctions remplacé par MinHook), les
+  échelles, la clé de cache, la couleur codée et `PackRequest`/`UnpackRequest`
+  (il refuse si un payload tourne). Ni l'injection réelle, ni `reload`, ni la
   création de la tâche via PowerShell ne sont couvertes automatiquement
   (testées à la main).
 - Mise à l'échelle seulement ; pas de décalage directionnel, pas d'ombres
@@ -418,11 +436,12 @@ le payload **refuse de s'accrocher** (aucun crash) et le CLI affiche par exemple
   `MinHook: …`) restent en anglais ; le README n'est qu'en français.
 - L'injection de DLL peut être signalée par un antivirus/EDR.
 - Pendant chaque application, « Afficher les ombres sous les fenêtres » est
-  brièvement désactivé puis réactivé (≈ 300 ms) pour forcer la reconstruction
-  des ombres ; si le processus mourait exactement pendant cette bascule, le
-  réglage pourrait rester désactivé (il suffit de le réactiver dans les
-  options de performances). La bascule est aussi faite par l'auto-test
-  `tools\selfcheck.cmd`, qui attend sa fin avant de quitter.
+  brièvement désactivé puis réactivé (≈ 300 ms) par le processus appelant (CLI
+  ou interface, ou auto-test de façon synchrone) pour forcer la reconstruction
+  des ombres ; seul un arrêt forcé de ce processus appelant pendant ces 300 ms
+  pourrait laisser le réglage désactivé (il suffit de le réactiver dans les
+  options de performances). La mort de `dwm.exe` (`reload`, crash) n'interrompt
+  plus cette bascule puisqu'elle n'est plus exécutée dans `dwm.exe`.
 - Le contournement du cache DWM repose sur `CCachedBorderBrush::GetBorderBrush`
   et sur le fait que la couleur fait partie de la clé de cache (vérifié par
   désassemblage sur l'uDWM ciblée, et protégé par la vérification de prologue).

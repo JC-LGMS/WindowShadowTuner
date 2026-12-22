@@ -111,6 +111,27 @@ bool ParseDword(const wchar_t* text, DWORD* out) {
     return true;
 }
 
+// Thème de l'interface : 0 = auto, 1 = clair, 2 = sombre (HKCU\GuiTheme).
+int ParseThemeMode(const wchar_t* action) {
+    if (!action) {
+        return -1;
+    }
+    if (_wcsicmp(action, L"auto") == 0) {
+        return 0;
+    }
+    if (_wcsicmp(action, L"light") == 0 || _wcsicmp(action, L"clair") == 0) {
+        return 1;
+    }
+    if (_wcsicmp(action, L"dark") == 0 || _wcsicmp(action, L"sombre") == 0) {
+        return 2;
+    }
+    return -1;
+}
+
+const wchar_t* ThemeToken(int mode) {
+    return mode == 1 ? L"light" : mode == 2 ? L"dark" : L"auto";
+}
+
 // ---------------------------------------------------------------------------
 // Section partagée avec le payload
 // ---------------------------------------------------------------------------
@@ -444,6 +465,7 @@ int CmdEnable(bool overrideIntensity, DWORD newIntensity, bool overrideSize,
                   L"Unable to create the shared section with dwm.exe.\n"));
         return 2;
     }
+    const LONG refreshBefore = wst::ReadRefreshSeq(map.shared);
     const LONG seq = PublishShared(map.shared, 1, intensity, size);
 
     DWORD dwmPid = 0;
@@ -494,7 +516,7 @@ int CmdEnable(bool overrideIntensity, DWORD newIntensity, bool overrideSize,
         }
     }
 
-    const LONG ready = WaitReady(map.shared, 6000);
+    const LONG ready = WaitReady(map.shared, 12000);
     if (ready == 0) {
         wprintf(T(
             L"Aucune réponse du payload dans dwm.exe (délai dépassé).\n",
@@ -502,6 +524,12 @@ int CmdEnable(bool overrideIntensity, DWORD newIntensity, bool overrideSize,
         return 1;
     }
     if (ready == 2) {
+        // Refus (uDWM non prise en charge, MinHook...) : ne pas laisser le
+        // réglage activé dans le registre, sinon la tâche de logon réessaie
+        // indéfiniment et l'interface affiche un état incohérent.
+        const DWORD savedIntensity = ReadDword(L"Intensity", intensity);
+        const DWORD savedSize = ReadDword(L"Size", size);
+        SaveSettings(0, savedIntensity, savedSize);
         wprintf(T(L"Refus du payload : %s\n", L"Payload refused: %s\n"),
                 map.shared->message);
         return 2;
@@ -512,6 +540,9 @@ int CmdEnable(bool overrideIntensity, DWORD newIntensity, bool overrideSize,
                   L"dépassé).\n",
                   L"Setting sent but not confirmed by dwm.exe (timed out).\n"));
         return 1;
+    }
+    if (wst::ReadRefreshSeq(map.shared) != refreshBefore) {
+        wst::RefreshDropShadowSetting();
     }
 
     if (dwmPid) {
@@ -560,9 +591,10 @@ int CmdOff() {
                   L"nothing to restore).\n"));
         return 0;
     }
+    const LONG refreshBefore = wst::ReadRefreshSeq(map.shared);
     const LONG seq = PublishShared(map.shared, 0, intensity, size);
 
-    const LONG ready = WaitReady(map.shared, 3000);
+    const LONG ready = WaitReady(map.shared, 12000);
     if (ready == 2) {
         wprintf(T(L"Payload inactif (refusé) : %s\n"
                   L"Aucune ombre à restaurer.\n",
@@ -581,6 +613,9 @@ int CmdOff() {
                   L"dépassé).\n",
                   L"Setting sent but not confirmed by dwm.exe (timed out).\n"));
         return 1;
+    }
+    if (wst::ReadRefreshSeq(map.shared) != refreshBefore) {
+        wst::RefreshDropShadowSetting();
     }
     wprintf(T(L"OK : ombres d'origine restaurées par dwm.exe.\n",
               L"OK: original shadows restored by dwm.exe.\n"));
@@ -705,6 +740,12 @@ int RunCliSelfCheck() {
               NormalizeLanguageMode(7) == 0,
           L"résolution de la langue (fr, en, mode invalide)",
           L"language resolution (fr, en, invalid mode)");
+    check(ParseThemeMode(L"auto") == 0 && ParseThemeMode(L"light") == 1 &&
+              ParseThemeMode(L"dark") == 2 && ParseThemeMode(L"clair") == 1 &&
+              ParseThemeMode(L"sombre") == 2 && ParseThemeMode(L"x") == -1 &&
+              ParseThemeMode(nullptr) == -1,
+          L"ParseThemeMode (auto, light/clair, dark/sombre, invalide)",
+          L"ParseThemeMode (auto, light/clair, dark/sombre, invalid)");
 
     check(PsSingleQuote(L"a'b") == L"'a''b'",
           L"PsSingleQuote double l'apostrophe",
@@ -794,6 +835,44 @@ int CmdLanguage(const wchar_t* action) {
                                                    : mode == 1 ? L"français"
                                                                : L"anglais");
     }
+    return 0;
+}
+
+// Règle le thème mémorisé de l'interface (même valeur HKCU\GuiTheme qu'elle).
+int CmdTheme(const wchar_t* action) {
+    if (!action || wcscmp(action, L"status") == 0) {
+        const int mode = ClampInt(static_cast<int>(ReadDword(L"GuiTheme", 0)),
+                                  0, 2);
+        if (g_english) {
+            wprintf(L"Theme: %s (%s)\n", ThemeToken(mode),
+                    mode == 1   ? L"light, manual choice"
+                    : mode == 2 ? L"dark, manual choice"
+                                : L"auto, follows Windows");
+        } else {
+            wprintf(L"Thème : %s (%s)\n", ThemeToken(mode),
+                    mode == 1   ? L"clair, choix manuel"
+                    : mode == 2 ? L"sombre, choix manuel"
+                                : L"auto, suit Windows");
+        }
+        return 0;
+    }
+    const int mode = ParseThemeMode(action);
+    if (mode < 0) {
+        wprintf(T(L"Thème inconnu : %s (attendu : auto, light, dark ou "
+                  L"status).\n",
+                  L"Unknown theme: %s (expected: auto, light, dark or "
+                  L"status).\n"),
+                action);
+        return 2;
+    }
+    if (!WriteDword(L"GuiTheme", static_cast<DWORD>(mode))) {
+        wprintf(T(L"Impossible d'enregistrer le thème dans HKCU.\n",
+                  L"Unable to save the theme in HKCU.\n"));
+        return 2;
+    }
+    wprintf(T(L"OK : thème de l'interface enregistré : %s.\n",
+              L"OK: interface theme saved: %s.\n"),
+            ThemeToken(mode));
     return 0;
 }
 
@@ -1001,13 +1080,18 @@ int CmdStatus() {
                       L"Payload.dll differs from the loaded copy) — run "
                       L"\"reload\" as administrator\n"));
         }
+        bool sharedEnabled = false;
+        DWORD sharedIntensity = wst::kDefaultIntensity;
+        DWORD sharedSize = wst::kDefaultSize;
+        wst::UnpackRequest(wst::ReadRequest(map.shared), &sharedEnabled,
+                           &sharedIntensity, &sharedSize);
         wprintf(T(L"Réglage appliqué   : %s, intensité %lu %%, taille/flou %lu "
                   L"%%\n",
                   L"Applied setting    : %s, intensity %lu %%, size/blur %lu "
                   L"%%\n"),
-                map.shared->enabled ? T(L"activé", L"enabled")
-                                    : T(L"désactivé", L"disabled"),
-                map.shared->intensity, map.shared->size);
+                sharedEnabled ? T(L"activé", L"enabled")
+                              : T(L"désactivé", L"disabled"),
+                sharedIntensity, sharedSize);
         const LONG requestSeq = ReadRequestSeq(map.shared);
         const LONG appliedSeq = ReadAppliedSeq(map.shared);
         if (requestSeq != appliedSeq) {
@@ -1046,12 +1130,16 @@ void PrintUsage() {
         L"  WindowShadowTuner.exe language [auto|fr|en]\n"
         L"      affiche ou règle la langue de l'interface et du CLI\n"
         L"      (auto suit la langue de Windows)\n"
+        L"  WindowShadowTuner.exe theme [auto|light|dark|status]\n"
+        L"      affiche ou règle le thème de l'interface (auto, clair, sombre)\n"
         L"  WindowShadowTuner.exe reload\n"
         L"      remplace le payload chargé dans dwm.exe par la version de "
         L"bin\\ (redémarre\n"
         L"      dwm.exe ; exige les droits administrateur)\n"
         L"  WindowShadowTuner.exe selfcheck\n"
-        L"      auto-contrôle du CLI sans toucher à dwm.exe ni au registre\n",
+        L"      auto-contrôle du CLI sans toucher à dwm.exe ni au registre\n"
+        L"  WindowShadowTuner.exe help\n"
+        L"      affiche cette aide\n",
         L"Usage:\n"
         L"  WindowShadowTuner.exe status\n"
         L"      show the saved setting and the payload state in dwm.exe\n"
@@ -1073,12 +1161,16 @@ void PrintUsage() {
         L"  WindowShadowTuner.exe language [auto|fr|en]\n"
         L"      show or set the UI and CLI language\n"
         L"      (auto follows the Windows language)\n"
+        L"  WindowShadowTuner.exe theme [auto|light|dark|status]\n"
+        L"      show or set the interface theme (auto, light, dark)\n"
         L"  WindowShadowTuner.exe reload\n"
         L"      replace the payload loaded in dwm.exe with the build from "
         L"bin\\ (restarts\n"
         L"      dwm.exe; requires administrator rights)\n"
         L"  WindowShadowTuner.exe selfcheck\n"
-        L"      CLI self-check without touching dwm.exe or the registry\n"));
+        L"      CLI self-check without touching dwm.exe or the registry\n"
+        L"  WindowShadowTuner.exe help\n"
+        L"      show this help\n"));
 }
 
 int ParseApply(int argc, wchar_t** argv) {
@@ -1148,6 +1240,11 @@ int wmain(int argc, wchar_t** argv) {
         return 2;
     }
     const std::wstring command = argv[1];
+    if (command == L"help" || command == L"--help" || command == L"-h" ||
+        command == L"/?") {
+        PrintUsage();
+        return 0;
+    }
     if (command == L"status") {
         return CmdStatus();
     }
@@ -1188,6 +1285,13 @@ int wmain(int argc, wchar_t** argv) {
             return 2;
         }
         return CmdLanguage(argc == 3 ? argv[2] : nullptr);
+    }
+    if (command == L"theme") {
+        if (argc > 3) {
+            PrintUsage();
+            return 2;
+        }
+        return CmdTheme(argc == 3 ? argv[2] : nullptr);
     }
     if (command == L"reload") {
         if (argc != 2) {

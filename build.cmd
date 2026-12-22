@@ -43,6 +43,7 @@ if errorlevel 1 (
   echo             Fichier verrouille par un autre programme ? Le nouveau fichier
   echo             est enregistre en bin\WindowShadowTunerPayload.dll.new
   copy /Y build\WindowShadowTunerPayload.dll bin\WindowShadowTunerPayload.dll.new >nul
+  exit /b 1
 )
 
 cl /nologo /O2 /std:c++17 /EHsc /MT /utf-8 /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
