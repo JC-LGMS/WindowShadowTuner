@@ -75,11 +75,11 @@ bool ExtractReleaseTag(const std::string& body, std::wstring& version) {
     return ExtractTagImpl(body, version);
 }
 
-bool CheckForUpdate(const wchar_t* appName, const wchar_t* repo,
-                    std::wstring& latestVersion, std::wstring& error) {
+bool CheckForUpdate(const wchar_t* appName, std::wstring& latestVersion,
+                    std::wstring& error) {
     latestVersion.clear();
     error.clear();
-    if (!appName || !repo) {
+    if (!appName) {
         error = L"invalid arguments";
         return false;
     }
@@ -95,7 +95,7 @@ bool CheckForUpdate(const wchar_t* appName, const wchar_t* repo,
                                        INTERNET_DEFAULT_HTTPS_PORT, 0);
     HINTERNET request = nullptr;
     const std::wstring path =
-        std::wstring(L"/repos/JC-LGMS/") + repo + L"/releases/latest";
+        std::wstring(L"/repos/") + kWstRepoSlug + L"/releases/latest";
     if (connect) {
         request = WinHttpOpenRequest(
             connect, L"GET", path.c_str(), nullptr,

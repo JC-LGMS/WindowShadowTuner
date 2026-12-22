@@ -37,8 +37,11 @@ l'outil ne dépend d'aucun logiciel externe.
   qui exécute `WindowShadowTuner.exe resume` à l'ouverture de session avec les
   privilèges les plus élevés (sans invite UAC, même sur batterie) pour
   réinjecter le payload dans le nouveau `dwm.exe` — uniquement si le réglage
-  enregistré est activé. Aucun service, aucun processus résident ; aucun
-  réglage Windows existant n'est modifié durablement.
+  enregistré est activé. L'exécutable et la DLL sont copiés dans un dossier
+  protégé (`%ProgramData%\WindowShadowTuner\task`, écriture réservée aux
+  administrateurs) pour que la tâche ne lance pas un fichier modifiable par
+  l'utilisateur. Aucun service, aucun processus résident ; aucun réglage
+  Windows existant n'est modifié durablement.
 - **Mise à jour du payload à chaud** : si `bin\WindowShadowTunerPayload.dll`
   diffère de la copie chargée dans `dwm.exe`, `status` l'indique, `on`/`apply`
   avertissent et l'interface affiche `À recharger` ; `WindowShadowTuner.exe
@@ -53,9 +56,10 @@ l'outil ne dépend d'aucun logiciel externe.
 Les versions publiées sont disponibles dans les
 [releases GitHub](https://github.com/JC-LGMS/WindowShadowTuner/releases)
 (archive `WindowShadowTuner-vX.Y.Z.zip` avec les exécutables, la DLL payload,
-la licence et la documentation). Un push sur `main` touchant `src/` ou
-`build.cmd` déclenche le workflow GitHub Actions qui compile, teste et publie
-automatiquement la release patch suivante taguée `vX.Y.Z`.
+la licence et la documentation). Un push sur `main` touchant `src/`, `build.cmd`,
+`tests/`, `tools/` ou le workflow déclenche la compilation et les tests ; la
+release patch suivante `vX.Y.Z` n'est publiée que si `src/` ou `build.cmd` a
+changé.
 
 ## Utilisation
 
@@ -89,12 +93,15 @@ cd bin
   reprise à la seconde suivante.
 - **Démarrer avec Windows** : l'interrupteur installe/retire la tâche planifiée
   en lançant `WindowShadowTuner.exe autostart on|off` élevé (invite UAC au
-  changement). Activée, la tâche réapplique le réglage enregistré à chaque
-  ouverture de session, sans UAC ; si le réglage est désactivé au moment du
-  logon, elle ne fait rien. L'état est relu à l'activation de la fenêtre et
-  toutes les 10 s à partir du XML de la tâche (sans lancer de processus) : une
-  tâche désactivée ou pointant vers un autre chemin n'est pas comptée comme
-  active ; réactiver l'interrupteur la réenregistre.
+  changement). `autostart on` copie l'exécutable et sa DLL dans
+  `%ProgramData%\WindowShadowTuner\task` (dossier protégé) et la tâche lance
+  cette copie ; relancer `autostart on` après une mise à jour rafraîchit la
+  copie. Activée, la tâche réapplique le réglage enregistré à chaque ouverture
+  de session, sans UAC ; si le réglage est désactivé au moment du logon, elle
+  ne fait rien. L'état est relu à l'activation de la fenêtre et toutes les 10 s
+  à partir du XML de la tâche (sans lancer de processus) : une tâche désactivée
+  ou pointant vers un autre chemin n'est pas comptée comme active ; réactiver
+  l'interrupteur la réenregistre.
 - **Carte État** : réglage actif/inactif, intensité, taille et flou, état du
   payload dans `dwm.exe` (`Absent`, `Démarrage`, `Hooks installés`, `Refusé`,
   `À recharger` si `bin\WindowShadowTunerPayload.dll` diffère de la copie
@@ -166,7 +173,9 @@ cd bin
   (binaires, payload, README et CHANGELOG FR/EN, `LICENSE`, `SHA256SUMS.txt`,
   zip portable) une fois la version du binaire vérifiée égale au tag ; les
   pull requests exécutent build et tests sans release ; actions épinglées SHA
-  et Dependabot actif.
+  et Dependabot actif. Un push sur `main` touchant `tests/`, `tools/` ou le
+  workflow exécute aussi build et tests, mais ne crée pas de release si
+  `src/` et `build.cmd` n'ont pas changé.
 - `update-check` est strictement opt-in : appel WinHTTP uniquement sur demande
   explicite (CLI ou bouton), timeouts, limite de taille, aucun téléchargement
   automatique ; code 0 si à jour ou version plus récente trouvée, 1 en cas
@@ -208,7 +217,8 @@ cd bin
   version. Sans `reload`, une nouvelle DLL n'est prise en compte qu'au
   prochain démarrage de DWM ou de Windows.
 - `autostart status` distingue une tâche absente, activée, désactivée ou
-  périmée (chemin d'action différent de `bin\WindowShadowTuner.exe`).
+  périmée (chemin d'action différent de
+  `%ProgramData%\WindowShadowTuner\task\WindowShadowTuner.exe`).
 
 `status` affiche le réglage enregistré, l'état détaillé de la tâche de
 démarrage avec Windows, l'état du payload (absent, en cours, hooks installés,
@@ -283,16 +293,23 @@ appliquée.
    tâche) et sur activation de fenêtre ; la position de la fenêtre est
    enregistrée à la fermeture. L'interface n'est pas résidente : sa fermeture
    ne retire pas le payload.
-8. Démarrage avec Windows : `autostart on` enregistre (une fois élevé, via les
-   cmdlets `ScheduledTasks` de PowerShell) une tâche planifiée
-   `WindowShadowTuner` déclenchée à l'ouverture de session de l'utilisateur
-   courant, en jeton interactif avec le niveau `HighestAvailable`, action
-   `"…\bin\WindowShadowTuner.exe" resume`, démarrage autorisé sur batterie et
-   sans arrêt au passage sur batterie. Au logon, `resume` ne fait rien si
-   `Enabled=0` ; sinon il crée la section, injecte le payload dans le
-   `dwm.exe` de la session (déjà élevé, donc sans UAC) et applique le réglage.
-   `autostart off` supprime la tâche via `schtasks /Delete` ; `autostart status`
-   et l'interface lisent le XML interne de la tâche
+8. Démarrage avec Windows : `autostart on` copie (une fois élevé)
+   `WindowShadowTuner.exe` et `WindowShadowTunerPayload.dll` dans
+   `%ProgramData%\WindowShadowTuner\task`, dossier protégé par la même DACL que
+   le dépôt du payload (lecture/exécution pour `Everyone`, écriture pour les
+   administrateurs et `SYSTEM`), puis enregistre via les cmdlets
+   `ScheduledTasks` de PowerShell une tâche planifiée `WindowShadowTuner`
+   déclenchée à l'ouverture de session de l'utilisateur courant, en jeton
+   interactif avec le niveau `HighestAvailable`, action
+   `"%ProgramData%\WindowShadowTuner\task\WindowShadowTuner.exe" resume`,
+   démarrage autorisé sur batterie et sans arrêt au passage sur batterie. Au
+   logon, `resume` ne fait rien si `Enabled=0` ; sinon il crée la section,
+   dépose le payload dans `%ProgramData%\WindowShadowTuner` puis l'injecte dans
+   le `dwm.exe` de la session (déjà élevé, donc sans UAC) et applique le
+   réglage. La tâche ne peut donc pas exécuter un binaire modifié par
+   l'utilisateur. `autostart off` supprime la tâche via `schtasks /Delete` (la
+   copie protégée reste sur le disque) ; `autostart status` et l'interface
+   lisent le XML interne de la tâche
    (`%SystemRoot%\System32\Tasks\WindowShadowTuner`, repli
    `schtasks /Query /TN … /XML` analysé par le même parseur) et distinguent une
    tâche activée, désactivée, périmée (autre chemin) ou absente.
@@ -378,14 +395,18 @@ Le CLI a son propre auto-contrôle, sans toucher à `dwm.exe` ni au registre :
 ```
 
 Il vérifie l'analyse des nombres (`ParseDword`), les bornes d'intensité et de
-taille/flou, la normalisation de la configuration, la résolution de langue
+taille/flou, la normalisation et la réinitialisation de la configuration
+(`ResetConfigValues` garde l'état activé/désactivé), la résolution de langue
 (`fr`, `en`, mode invalide), l'analyse du thème (`auto`, `light`, `dark`,
 `clair`, `sombre`, invalide), l'échappement PowerShell (`PsSingleQuote`), la
 lecture du XML d'une tâche planifiée (activée, désactivée, périmée, absente,
 entités XML), les clés JSON de l'état de tâche, l'échappement JSON
 (`JsonEscape`), le décodage de la sortie console (UTF-8 avec BOM, ASCII,
-repli OEM), la version générée non vide, la comparaison de versions et
-l'extraction du `tag_name` de release GitHub. Un test de fumée CLI hors réseau
+repli OEM), la capture de sortie et l'attente d'une commande cachée
+(`RunHiddenCapture`, `RunHidden`), le repli `schtasks` sur une tâche absente
+(`QueryTaskStateViaSchtasks`), la version générée non vide, la comparaison de
+versions et l'extraction du `tag_name` de release GitHub. Un test de fumée CLI
+hors réseau
 (`tests\smoke-cli.ps1`) vérifie `version`, `help` (dont `reset` et
 `--json`), `about`, `selfcheck`, `status --json` (JSON valide et champs
 attendus) et le code 2 d'une commande ou d'une option inconnue ; il est
@@ -492,26 +513,28 @@ le payload **refuse de s'accrocher** (aucun crash) et le CLI affiche par exemple
   UAC). Avec la tâche, le réglage est réappliqué au logon ; non testé par un
   redémarrage réel de Windows (tâche validée par `schtasks /Run`, résultat 0,
   et XML contrôlé : `HighestAvailable`, `InteractiveToken`, démarrage sur
-  batterie autorisé, action `WindowShadowTuner.exe resume`). La tâche pointe le
-  chemin absolu actuel de `WindowShadowTuner.exe` : si le dossier du projet
-  est déplacé, elle est signalée « périmée » par `autostart status` et par
-  l'interface (interrupteur inactif) ; relancer `autostart on` (ou
-  l'interrupteur) la réenregistre. Une tâche désactivée dans le Planificateur
-  est aussi signalée et réactivée en réenregistrant. Elle est liée au compte
-  utilisateur courant.
+  batterie autorisé, action `WindowShadowTuner.exe resume`). La tâche pointe la
+  copie protégée `%ProgramData%\WindowShadowTuner\task\WindowShadowTuner.exe` :
+  déplacer ou supprimer le dossier du projet ne l'empêche pas de fonctionner ;
+  relancer `autostart on` après une mise à jour pour rafraîchir la copie. Une
+  tâche désactivée dans le Planificateur est aussi signalée et réactivée en
+  réenregistrant. Elle est liée au compte utilisateur courant.
 - Le dossier `%ProgramData%\WindowShadowTuner` (créé à la première injection)
-  et sa copie du payload restent sur le disque après `off` ; ils peuvent être
-  supprimés à la main quand aucun payload n'est actif. Si le dossier existe
-  déjà, son propriétaire (Administrateurs, SYSTEM ou utilisateur courant) et
-  l'absence de lien/jonction sont vérifiés avant tout dépôt.
+  et ses copies du payload et de la tâche (`task\`) restent sur le disque après
+  `off` ou `autostart off` ; ils peuvent être supprimés à la main quand aucun
+  payload n'est actif et la tâche retirée. Si le dossier existe déjà, son
+  propriétaire (Administrateurs, SYSTEM ou utilisateur courant) et l'absence
+  de lien/jonction sont vérifiés avant tout dépôt ; son écriture est réservée
+  aux administrateurs et à `SYSTEM`.
 - La section partagée, l'événement de réveil et le mutex de publication sont
   en `Local\` avec une DACL `Everyone` : tout processus de la session peut
   lire/modifier la requête, signaler l'événement ou prendre le mutex pendant
   que le payload tourne (réglage purement cosmétique).
 - Auto-contrôles : `WindowShadowTuner.exe selfcheck` couvre l'analyse des
-  arguments, les bornes, la normalisation, la langue, le thème,
-  `PsSingleQuote`, la lecture du XML de tâche, la version, la comparaison de
-  versions et l'extraction du tag de release ; `tools\selfcheck.cmd` couvre
+  arguments, les bornes, la normalisation, la réinitialisation, la langue, le
+  thème, `PsSingleQuote`, la lecture du XML de tâche, le repli `schtasks`,
+  `RunHiddenCapture`/`RunHidden`, la version, la comparaison de versions et
+  l'extraction du tag de release ; `tools\selfcheck.cmd` couvre
   les deux hooks (prologues et début des fonctions remplacé par MinHook), les
   échelles, la clé de cache, la couleur codée et `PackRequest`/`UnpackRequest`
   (`--logic-only` pour les seuls contrôles purs ; il refuse si un payload

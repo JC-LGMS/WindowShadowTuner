@@ -23,6 +23,8 @@ constexpr wchar_t kRegSubKey[] = L"Software\\WindowShadowTuner";
 constexpr wchar_t kTaskName[] = L"WindowShadowTuner";
 constexpr wchar_t kPayloadDll[] = L"WindowShadowTunerPayload.dll";
 
+inline std::wstring TaskExePath();
+
 // ---------------------------------------------------------------------------
 // Configuration (HKCU\Software\WindowShadowTuner)
 // ---------------------------------------------------------------------------
@@ -41,6 +43,14 @@ inline void NormalizeConfig(Config& c) {
                            static_cast<int>(wst::kIntensityMax));
     c.size = ClampInt(c.size, static_cast<int>(wst::kSizeMin),
                       static_cast<int>(wst::kSizeMax));
+}
+
+// Valeurs par défaut sans changer l'état activé/désactivé.
+inline Config ResetConfigValues(const Config& current) {
+    Config c = current;
+    c.intensity = static_cast<int>(wst::kDefaultIntensity);
+    c.size = static_cast<int>(wst::kDefaultSize);
+    return c;
 }
 
 inline bool IsValidIntensity(DWORD value) {
@@ -141,30 +151,6 @@ inline std::wstring SchtasksExe() {
     return SystemExe(L"\\schtasks.exe");
 }
 
-// Lance une commande sans fenêtre et attend sa fin (au plus timeoutMs).
-inline bool RunHidden(const std::wstring& commandLine, DWORD* exitCode,
-                      DWORD timeoutMs = 30000) {
-    std::wstring cmd = commandLine;
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE,
-                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-        return false;
-    }
-    DWORD code = 1;
-    if (WaitForSingleObject(pi.hProcess, timeoutMs) == WAIT_TIMEOUT) {
-        TerminateProcess(pi.hProcess, 1);
-        code = WAIT_TIMEOUT;
-    } else {
-        GetExitCodeProcess(pi.hProcess, &code);
-    }
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    *exitCode = code;
-    return true;
-}
-
 // Variante qui capture la sortie standard (et d'erreur) de la commande, sans
 // fenêtre, avec un délai maximal et une taille bornée.
 inline bool RunHiddenCapture(const std::wstring& commandLine, std::string& output,
@@ -237,6 +223,14 @@ inline bool RunHiddenCapture(const std::wstring& commandLine, std::string& outpu
     CloseHandle(readPipe);
     *exitCode = code;
     return true;
+}
+
+// Lance une commande sans fenêtre et attend sa fin (au plus timeoutMs), sans
+// exploiter sa sortie.
+inline bool RunHidden(const std::wstring& commandLine, DWORD* exitCode,
+                      DWORD timeoutMs = 30000) {
+    std::string ignored;
+    return RunHiddenCapture(commandLine, ignored, exitCode, timeoutMs);
 }
 
 // Décode la sortie d'un programme console : UTF-16 (BOM), UTF-8 strict, sinon
@@ -356,11 +350,13 @@ inline TaskState ParseTaskXml(const std::wstring& xml,
 
 // Repli : schtasks /Query /XML renvoie le même XML (désactivation et chemin
 // d'action compris) que le fichier interne, illisible ici.
-inline TaskState QueryTaskStateViaSchtasks(const std::wstring& expectedExe) {
+inline TaskState QueryTaskStateViaSchtasks(
+    const std::wstring& expectedExe,
+    const wchar_t* taskName = kTaskName) {
     std::string raw;
     DWORD code = 1;
-    const std::wstring cmd =
-        L"\"" + SchtasksExe() + L"\" /Query /TN \"" + kTaskName + L"\" /XML";
+    const std::wstring cmd = L"\"" + SchtasksExe() + L"\" /Query /TN \"" +
+                             taskName + L"\" /XML";
     if (!RunHiddenCapture(cmd, raw, &code) || code != 0) {
         return TaskState::Missing;
     }
@@ -371,7 +367,7 @@ inline TaskState QueryTaskStateViaSchtasks(const std::wstring& expectedExe) {
 // Lit le fichier XML interne de la tâche (rapide, sans processus). Repli sur
 // schtasks si ce fichier n'est pas lisible.
 inline TaskState QueryTaskState() {
-    const std::wstring expected = ModuleDir() + L"WindowShadowTuner.exe";
+    const std::wstring expected = TaskExePath();
     const std::wstring path = SystemExe(L"\\Tasks\\") + kTaskName;
     HANDLE file = CreateFileW(
         path.c_str(), GENERIC_READ,
@@ -398,7 +394,10 @@ inline TaskState QueryTaskState() {
             }
         }
         CloseHandle(file);
-        return ParseTaskXml(xml, expected);
+        if (!xml.empty()) {
+            return ParseTaskXml(xml, expected);
+        }
+        return QueryTaskStateViaSchtasks(expected);
     }
     const DWORD error = GetLastError();
     if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
@@ -412,13 +411,25 @@ inline TaskState QueryTaskState() {
 // %ProgramData% ; si bin\WindowShadowTunerPayload.dll diffère, le payload
 // chargé est une autre version (il faut « reload » ou redémarrer dwm.exe).
 // ---------------------------------------------------------------------------
-inline std::wstring StagedPayloadPath() {
+inline std::wstring ProgramDataWstDir() {
     wchar_t base[MAX_PATH];
     const DWORD n = GetEnvironmentVariableW(L"ProgramData", base, MAX_PATH);
     if (n == 0 || n >= MAX_PATH) {
         return L"";
     }
-    return std::wstring(base, n) + L"\\WindowShadowTuner\\" + kPayloadDll;
+    return std::wstring(base, n) + L"\\WindowShadowTuner";
+}
+
+inline std::wstring StagedPayloadPath() {
+    const std::wstring dir = ProgramDataWstDir();
+    return dir.empty() ? L"" : dir + L"\\" + kPayloadDll;
+}
+
+// Copie protégée de WindowShadowTuner.exe utilisée par la tâche d'ouverture
+// de session (le dossier du projet peut être modifiable par l'utilisateur).
+inline std::wstring TaskExePath() {
+    const std::wstring dir = ProgramDataWstDir();
+    return dir.empty() ? L"" : dir + L"\\task\\WindowShadowTuner.exe";
 }
 
 inline bool ReadWholeFile(const std::wstring& path, std::string& out) {

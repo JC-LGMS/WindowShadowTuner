@@ -4,7 +4,11 @@
 #pragma once
 #include <string>
 
-bool CheckForUpdate(const wchar_t* appName, const wchar_t* repo,
-                    std::wstring& latestVersion, std::wstring& error);
+constexpr wchar_t kWstRepoSlug[] = L"JC-LGMS/WindowShadowTuner";
+constexpr wchar_t kWstRepoUrl[] =
+    L"https://github.com/JC-LGMS/WindowShadowTuner";
+
+bool CheckForUpdate(const wchar_t* appName, std::wstring& latestVersion,
+                    std::wstring& error);
 bool IsNewerVersion(const std::wstring& candidate, const std::wstring& current);
 bool ExtractReleaseTag(const std::string& body, std::wstring& version);

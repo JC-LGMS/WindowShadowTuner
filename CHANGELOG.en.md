@@ -24,6 +24,56 @@ All dates are in YYYY-MM-DD format.
 - ⚠️ **Local version**: without an exact tag on HEAD, the local binary reports
   `X.Y.Z-dev-dirty`; CI injects the clean tag version.
 
+## 2026-12-22 — Version 1.0.2: audit fixes (protected task, injection, fallback, tests and CI)
+
+### ⚠️ Errors and issues
+
+- ✅ **Elevated task on a user-modifiable executable**: `autostart on` now
+  copies `WindowShadowTuner.exe` and its DLL to
+  `%ProgramData%\WindowShadowTuner\task` (protected folder: write restricted
+  to administrators and `SYSTEM`) and the task runs that copy. The project
+  folder can be moved or modified without granting administrator rights.
+  Re-run `autostart on` after an update to refresh the copy; the protected
+  copy stays after `autostart off`.
+- ✅ **Injection timeout**: `InjectDll` frees the remote DLL path only when the
+  `LoadLibraryW` thread has finished (`WAIT_OBJECT_0`); on timeout the small
+  block stays allocated to avoid a use-after-free in `dwm.exe`.
+- ✅ **`schtasks` fallback**: `QueryTaskState` falls back to
+  `QueryTaskStateViaSchtasks` when the task file is empty or unreadable after
+  opening (not only when `CreateFileW` fails).
+- ✅ **Shared message**: the interface's `ReadRuntime` reads `shared->message`
+  with `wcsnlen` and a bounded copy (`wmemcpy_s` + terminator) instead of
+  `wcsncpy_s(..., _TRUNCATE)` on a buffer not guaranteed to be terminated.
+- ✅ **Elevated CLI timeout**: `RunCliElevated` now reports a distinct timeout;
+  the interface shows "still running" instead of a false success and lets the
+  timer resynchronize the state.
+- ✅ **CI**: pushes to `main` touching `tests/**`, `tools/**` or the workflow
+  also run build and tests; the automatic patch release is created only when
+  `src/**` or `build.cmd` changed.
+- ✅ **Repository owner and URL**: one shared constant
+  (`src\common\UpdateCheck.h`) is used by the GitHub API, release links and the
+  About panel.
+- ✅ **Hidden process launch**: `RunHidden` delegates to `RunHiddenCapture`
+  (one implementation of process creation/wait/timeout).
+- ⚠️ **Local `autostart on` test**: the UAC prompt was declined or cancelled
+  during the session; on this machine the old task still points to
+  `bin\WindowShadowTuner.exe` and is reported "stale" until
+  `WindowShadowTuner.exe autostart on` is run again as administrator.
+
+### Tests
+
+- `build.cmd` OK; `WindowShadowTuner.exe selfcheck` OK (including
+  `ResetConfigValues`, `RunHiddenCapture`, `RunHidden` and
+  `QueryTaskStateViaSchtasks` on a missing task); `tools\selfcheck.cmd
+  --logic-only` OK; full `tools\selfcheck.cmd` stopped cleanly (exit code 2)
+  because a payload was already active in `dwm.exe`.
+- `tests\smoke-cli.ps1` OK under Windows PowerShell 5.1 and PowerShell 7;
+  `tests\smoke-gui.ps1` OK (graphical session).
+- CLI `reset` rechecked enabled (100%/100% applied) and disabled (100%/100%
+  saved, `Enabled=0` kept, no UAC prompt); 50%/50% enabled setting restored.
+- `update-check` and `about` checked: release URL and link built from the
+  shared constant.
+
 ## 2026-12-22 — Version 1.0.1: reset, `status --json`, `schtasks` XML fallback and GUI smoke test
 
 ### ⚠️ Errors and issues

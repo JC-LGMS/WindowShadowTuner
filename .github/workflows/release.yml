@@ -6,6 +6,9 @@ on:
     paths:
       - 'src/**'
       - 'build.cmd'
+      - 'tests/**'
+      - 'tools/**'
+      - '.github/workflows/release.yml'
   pull_request:
   workflow_dispatch:
 
@@ -74,6 +77,18 @@ jobs:
             Write-Host "Commit already tagged: $existing - skipping release."
             "skip=true" >> $env:GITHUB_OUTPUT
             exit 0
+          }
+          $before = '${{ github.event.before }}'
+          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $before -and $before -notmatch '^0+$') {
+            $changed = @(git diff --name-only $before $env:GITHUB_SHA 2>$null)
+            if ($LASTEXITCODE -eq 0) {
+              $sourceChanged = @($changed | Where-Object { $_ -like 'src/*' -or $_ -eq 'build.cmd' })
+              if ($sourceChanged.Count -eq 0) {
+                Write-Host 'No src/** or build.cmd change - build and tests only, skipping release.'
+                "skip=true" >> $env:GITHUB_OUTPUT
+                exit 0
+              }
+            }
           }
           $latest = git tag --list 'v*' |
             Where-Object { $_ -match '^v\d+\.\d+\.\d+$' } |

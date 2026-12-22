@@ -58,8 +58,6 @@ using namespace app;
 constexpr wchar_t kMutexName[] = L"Local\\WindowShadowTunerGui";
 constexpr wchar_t kWindowClass[] = L"WindowShadowTunerGuiWindow";
 constexpr wchar_t kAboutClass[] = L"WindowShadowTunerAbout";
-constexpr wchar_t kRepoUrl[] =
-    L"https://github.com/JC-LGMS/WindowShadowTuner";
 
 // Langue : 0 = auto (langue de Windows), 1 = français, 2 = anglais.
 int g_langMode = 0;
@@ -228,7 +226,11 @@ bool ReadRuntime(RuntimeState& out) {
         out.sharedEnabled = enabled ? 1 : 0;
         out.sharedIntensity = intensity;
         out.sharedSize = size;
-        wcsncpy_s(out.message, shared->message, _TRUNCATE);
+        // Les noms sont fixes et le tampon non nul-terminé possible : borner.
+        const size_t len =
+            wcsnlen(shared->message, ARRAYSIZE(shared->message) - 1);
+        wmemcpy_s(out.message, ARRAYSIZE(out.message), shared->message, len);
+        out.message[len] = L'\0';
         UnmapViewOfFile(shared);
     }
     CloseHandle(mapping);
@@ -385,8 +387,8 @@ struct UpdateResult {
 
 DWORD WINAPI UpdateCheckThread(LPVOID param) {
     auto* result = new UpdateResult();
-    result->ok = CheckForUpdate(L"WindowShadowTuner", L"WindowShadowTuner",
-                                result->latest, result->error);
+    result->ok = CheckForUpdate(L"WindowShadowTuner", result->latest,
+                                result->error);
     if (!PostMessageW(static_cast<HWND>(param), kMsgUpdateDone, 0,
                       reinterpret_cast<LPARAM>(result))) {
         delete result;
@@ -463,7 +465,11 @@ void ShowError(const wchar_t* text) {
 
 // Lance WindowShadowTuner.exe élevé (verb « runas ») et attend sa fin.
 bool RunCliElevated(const std::wstring& exePath, const wchar_t* args,
-                    DWORD* exitCode, DWORD* shellError) {
+                    DWORD* exitCode, DWORD* shellError,
+                    bool* timedOut = nullptr) {
+    if (timedOut) {
+        *timedOut = false;
+    }
     const std::wstring dir = ModuleDir();
     SHELLEXECUTEINFOW sei{};
     sei.cbSize = sizeof(sei);
@@ -481,9 +487,11 @@ bool RunCliElevated(const std::wstring& exePath, const wchar_t* args,
     const DWORD wait = WaitForSingleObject(sei.hProcess, 60000);
     DWORD code = 1;
     if (wait == WAIT_TIMEOUT) {
-        // Toujours en cours (PowerShell lent...) : ne pas faire croire à un
-        // échec, l'appelant ne doit pas annuler l'état enregistré.
+        // Toujours en cours (PowerShell lent...) : ne pas faire croire à fini.
         code = 0;
+        if (timedOut) {
+            *timedOut = true;
+        }
     } else if (wait != WAIT_OBJECT_0 ||
                !GetExitCodeProcess(sei.hProcess, &code)) {
         code = 1;
@@ -1327,9 +1335,7 @@ void AdjustValue(bool adjustIntensity, int delta) {
 // Remet intensité et taille/flou à 100 % (ombre d'origine) sans changer
 // l'état activé/désactivé.
 void ResetValues() {
-    Config cfg = LoadConfig();
-    cfg.intensity = static_cast<int>(wst::kDefaultIntensity);
-    cfg.size = static_cast<int>(wst::kDefaultSize);
+    const Config cfg = ResetConfigValues(LoadConfig());
     CommitConfigChange(cfg);
 }
 
@@ -1411,7 +1417,9 @@ void ToggleEnabled() {
     }
     DWORD exitCode = 0;
     DWORD shellError = 0;
-    const bool launched = RunCliElevated(cli, L"on", &exitCode, &shellError);
+    bool timedOut = false;
+    const bool launched =
+        RunCliElevated(cli, L"on", &exitCode, &shellError, &timedOut);
     if (!launched) {
         g.cfg.enabled = false;
         SaveConfig(g.cfg);
@@ -1434,6 +1442,13 @@ void ToggleEnabled() {
         Sleep(50);
     }
     ReloadState();
+    if (timedOut) {
+        ShowError(T(L"L'injection dans dwm.exe est toujours en cours ; "
+                    L"l'état sera actualisé automatiquement.",
+                    L"Injection into dwm.exe is still running; the state "
+                    L"will refresh automatically."));
+        return;
+    }
     if (exitCode != 0) {
         // Le CLI a pu activer le payload puis échouer seulement à confirmer
         // (ou être interrompu) : se fier à l'état réel de la section.
@@ -1483,9 +1498,10 @@ void ToggleAutostart() {
     }
     DWORD exitCode = 0;
     DWORD shellError = 0;
+    bool timedOut = false;
     const bool launched = RunCliElevated(
         cli, want ? L"autostart on" : L"autostart off", &exitCode,
-        &shellError);
+        &shellError, &timedOut);
     RefreshAutostartState();
     if (!launched) {
         if (shellError != ERROR_CANCELLED) {
@@ -1494,6 +1510,11 @@ void ToggleAutostart() {
                         L"Unable to change Start with Windows (elevation "
                         L"denied or unavailable)."));
         }
+    } else if (timedOut) {
+        ShowError(T(L"La modification du démarrage avec Windows est toujours "
+                    L"en cours ; l'état sera actualisé automatiquement.",
+                    L"The Start with Windows change is still running; the "
+                    L"state will refresh automatically."));
     } else if (exitCode != 0) {
         ShowError(want ? T(L"Impossible de créer la tâche planifiée "
                           L"d'ouverture de session.",
@@ -1666,7 +1687,7 @@ void PaintAbout(HWND hwnd) {
               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     y += Px(24);
 
-    DrawAboutLink(mem, kRepoUrl, textLeft, y, g_aboutLink);
+    DrawAboutLink(mem, kWstRepoUrl, textLeft, y, g_aboutLink);
     y += Px(28);
 
     y += DrawAboutWrapped(
@@ -1720,7 +1741,7 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam,
         if (PtInRect(&g_aboutClose, pt)) {
             DestroyWindow(hwnd);
         } else if (PtInRect(&g_aboutLink, pt)) {
-            ShellExecuteW(nullptr, L"open", kRepoUrl, nullptr, nullptr,
+            ShellExecuteW(nullptr, L"open", kWstRepoUrl, nullptr, nullptr,
                           SW_SHOWNORMAL);
         } else if (!g_aboutReleaseUrl.empty() &&
                    PtInRect(&g_aboutRelease, pt)) {
@@ -1763,7 +1784,7 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam,
                     result->latest + T(L" (actuelle : ", L" (current: ") +
                     WST_VERSION_WSTRING + L")";
                 g_aboutReleaseUrl =
-                    std::wstring(kRepoUrl) + L"/releases/tag/v" +
+                    std::wstring(kWstRepoUrl) + L"/releases/tag/v" +
                     result->latest;
             } else {
                 g_aboutUpdateStatus =

@@ -34,8 +34,11 @@ software.
 - **Start with Windows** (optional): scheduled task `WindowShadowTuner`
   that runs `WindowShadowTuner.exe resume` at sign-in with the highest
   privileges (no UAC prompt, even on battery) to re-inject the payload into
-  the new `dwm.exe` — only if the saved setting is enabled. No service, no
-  resident process; no existing Windows setting is permanently modified.
+  the new `dwm.exe` — only if the saved setting is enabled. The executable and
+  DLL are copied to a protected folder (`%ProgramData%\WindowShadowTuner\task`,
+  writable only by administrators) so the task never runs a user-modifiable
+  file. No service, no resident process; no existing Windows setting is
+  permanently modified.
 - **Hot payload update**: if `bin\WindowShadowTunerPayload.dll` differs from
   the copy loaded in `dwm.exe`, `status` reports it, `on`/`apply` warn and the
   interface shows "Reload needed"; `WindowShadowTuner.exe reload`
@@ -49,9 +52,10 @@ software.
 Released versions are available in the
 [GitHub releases](https://github.com/JC-LGMS/WindowShadowTuner/releases)
 (`WindowShadowTuner-vX.Y.Z.zip` archive with the executables, the payload
-DLL, the license and the documentation). A push to `main` touching `src/` or
-`build.cmd` triggers the GitHub Actions workflow that builds, tests and
-automatically publishes the next patch release tagged `vX.Y.Z`.
+DLL, the license and the documentation). A push to `main` touching `src/`,
+`build.cmd`, `tests/`, `tools/` or the workflow triggers the build and tests;
+the next patch release `vX.Y.Z` is published only when `src/` or `build.cmd`
+changed.
 
 ## Usage
 
@@ -85,12 +89,14 @@ cd bin
   on the next second.
 - **Start with Windows**: the switch installs/removes the scheduled task by
   launching `WindowShadowTuner.exe autostart on|off` elevated (UAC prompt on
-  change). When enabled, the task reapplies the saved setting at each
-  sign-in, without UAC; if the setting is disabled at logon time, it does
-  nothing. The state is re-read when the window is activated and every 10 s
-  from the task XML (without launching a process): a disabled task or one
-  pointing to another path is not counted as active; re-enabling the switch
-  registers it again.
+  change). `autostart on` copies the executable and its DLL to
+  `%ProgramData%\WindowShadowTuner\task` (protected folder) and the task runs
+  that copy; re-run `autostart on` after an update to refresh the copy. When
+  enabled, the task reapplies the saved setting at each sign-in, without UAC;
+  if the setting is disabled at logon time, it does nothing. The state is
+  re-read when the window is activated and every 10 s from the task XML
+  (without launching a process): a disabled task or one pointing to another
+  path is not counted as active; re-enabling the switch registers it again.
 - **Status card**: setting active/inactive, intensity, size and blur, state
   of the payload in `dwm.exe` (`Absent`, `Starting`, `Hooks installed`,
   `Refused`, `Reload needed` if `bin\WindowShadowTunerPayload.dll` differs
@@ -162,7 +168,9 @@ cd bin
   payload, README and CHANGELOG FR/EN, `LICENSE`, `SHA256SUMS.txt`, portable
   zip) once the binary version is verified equal to the tag; pull requests
   run build and tests without a release; actions pinned by SHA and Dependabot
-  active.
+  active. A push to `main` touching `tests/`, `tools/` or the workflow also
+  runs build and tests, but does not create a release when `src/` and
+  `build.cmd` are unchanged.
 - `update-check` is strictly opt-in: WinHTTP call only on explicit request
   (CLI or button), timeouts, size limit, no automatic download; code 0 if up
   to date or a newer version is found, 1 on network/HTTP error (for example
@@ -191,11 +199,12 @@ cd bin
   restart, session change or DWM crash). To have it re-injected automatically
   at each sign-in, enable `autostart on` (or the interface's "Start with
   Windows" switch): the scheduled task `WindowShadowTuner` runs
-  `WindowShadowTuner.exe resume` at logon with the highest privileges,
-  without a UAC prompt, and only if `Enabled=1`. Without this task, run
-  `on`/`apply` again as administrator or reopen the interface and re-enable
-  (UAC prompt). `resume` is the command used by the task: it reapplies the
-  saved setting without changing it and does nothing if `Enabled=0`.
+  `WindowShadowTuner.exe resume` from the protected copy at logon with the
+  highest privileges, without a UAC prompt, and only if `Enabled=1`. Without
+  this task, run `on`/`apply` again as administrator or reopen the interface
+  and re-enable (UAC prompt). `resume` is the command used by the task: it
+  reapplies the saved setting without changing it and does nothing if
+  `Enabled=0`.
 - `on` and `apply` never replace a DLL already loaded in `dwm.exe`: if
   `bin\WindowShadowTunerPayload.dll` differs from the loaded copy (placed in
   `%ProgramData%\WindowShadowTuner`), they display a warning and `reload`
@@ -203,7 +212,8 @@ cd bin
   `reload`, a new DLL is only taken into account at the next DWM or Windows
   startup.
 - `autostart status` distinguishes an absent, enabled, disabled or stale task
-  (action path different from `bin\WindowShadowTuner.exe`).
+  (action path different from
+  `%ProgramData%\WindowShadowTuner\task\WindowShadowTuner.exe`).
 
 `status` displays the saved setting, the detailed state of the start-with-
 Windows task, the payload state (absent, starting, hooks installed, refused),
@@ -275,16 +285,22 @@ any outdated binary, and where applicable the request not yet applied.
    theme and the scheduled task state, read from the task XML) and on window
    activation; the window position is saved on close. The interface is not
    resident: closing it does not remove the payload.
-8. Start with Windows: `autostart on` registers (once elevated, via the
-   PowerShell `ScheduledTasks` cmdlets) a scheduled task `WindowShadowTuner`
-   triggered at the current user's sign-in, with an interactive token at the
-   `HighestAvailable` level, action `"…\bin\WindowShadowTuner.exe" resume`,
-   start allowed on battery and no stop on battery switch. At logon, `resume`
-   does nothing if `Enabled=0`; otherwise it creates the section, injects the
-   payload into the session's `dwm.exe` (already elevated, hence no UAC) and
-   applies the setting. `autostart off` removes the task via
-   `schtasks /Delete`; `autostart status` and the interface read the task's
-   internal XML (`%SystemRoot%\System32\Tasks\WindowShadowTuner`, fallback
+8. Start with Windows: `autostart on` copies (once elevated)
+   `WindowShadowTuner.exe` and `WindowShadowTunerPayload.dll` to
+   `%ProgramData%\WindowShadowTuner\task`, a folder protected by the same DACL
+   as the payload drop (read/execute for `Everyone`, write for administrators
+   and `SYSTEM`), then registers via the PowerShell `ScheduledTasks` cmdlets a
+   scheduled task `WindowShadowTuner` triggered at the current user's sign-in,
+   with an interactive token at the `HighestAvailable` level, action
+   `"%ProgramData%\WindowShadowTuner\task\WindowShadowTuner.exe" resume`, start
+   allowed on battery and no stop on battery switch. At logon, `resume` does
+   nothing if `Enabled=0`; otherwise it creates the section, drops the payload
+   into `%ProgramData%\WindowShadowTuner`, injects it into the session's
+   `dwm.exe` (already elevated, hence no UAC) and applies the setting. The
+   task therefore cannot run a binary modified by the user. `autostart off`
+   removes the task via `schtasks /Delete` (the protected copy stays on disk);
+   `autostart status` and the interface read the task's internal XML
+   (`%SystemRoot%\System32\Tasks\WindowShadowTuner`, fallback
    `schtasks /Query /TN … /XML` parsed by the same parser) and distinguish an
    enabled, disabled, stale (wrong path) or absent task.
 9. Optimizations: the payload no longer wakes up 10 times per second in
@@ -367,13 +383,17 @@ The CLI has its own self-check, without touching `dwm.exe` or the registry:
 ```
 
 It verifies number parsing (`ParseDword`), intensity and size/blur bounds,
-configuration normalization, language resolution (`fr`, `en`, invalid mode),
+configuration normalization and reset (`ResetConfigValues` keeps the
+enabled/disabled state), language resolution (`fr`, `en`, invalid mode),
 theme parsing (`auto`, `light`, `dark`, `clair`, `sombre`, invalid),
 PowerShell escaping (`PsSingleQuote`), reading the XML of a scheduled task
 (enabled, disabled, stale, absent, XML entities), task state JSON keys, JSON
 escaping (`JsonEscape`), console output decoding (UTF-8 with BOM, ASCII, OEM
-fallback), the non-empty generated version, version comparison and extraction
-of the `tag_name` from a GitHub release. An offline CLI smoke test
+fallback), output capture and waiting for hidden commands (`RunHiddenCapture`,
+`RunHidden`), the `schtasks` fallback on a missing task
+(`QueryTaskStateViaSchtasks`), the non-empty generated version, version
+comparison and extraction of the `tag_name` from a GitHub release. An offline
+CLI smoke test
 (`tests\smoke-cli.ps1`) checks `version`, `help` (including `reset` and
 `--json`), `about`, `selfcheck`, `status --json` (valid JSON and expected
 fields) and exit code 2 for an unknown command or option; it is run by CI.
@@ -477,24 +497,27 @@ payload **refuses to hook** (no crash) and the CLI displays for example
   the task, the setting is reapplied at logon; not tested by an actual
   Windows restart (task validated via `schtasks /Run`, result 0, and XML
   checked: `HighestAvailable`, `InteractiveToken`, start on battery allowed,
-  action `WindowShadowTuner.exe resume`). The task points to the current
-  absolute path of `WindowShadowTuner.exe`: if the project folder is moved,
-  it is reported as "stale" by `autostart status` and by the interface
-  (switch off); running `autostart on` again (or the switch) re-registers
-  it. A task disabled in Task Scheduler is also reported and re-enabled by
-  re-registering. It is tied to the current user account.
+  action `WindowShadowTuner.exe resume`). The task points to the protected
+  copy `%ProgramData%\WindowShadowTuner\task\WindowShadowTuner.exe`: moving or
+  deleting the project folder does not stop it; re-run `autostart on` after an
+  update to refresh the copy. A task disabled in Task Scheduler is also
+  reported and re-enabled by re-registering. It is tied to the current user
+  account.
 - The `%ProgramData%\WindowShadowTuner` folder (created at the first
-  injection) and its payload copy remain on disk after `off`; they can be
-  deleted manually when no payload is active. If the folder already exists,
-  its owner (Administrators, SYSTEM or current user) and the absence of a
-  link/junction are checked before any drop.
+  injection) and its payload and task copies (`task\`) remain on disk after
+  `off` or `autostart off`; they can be deleted manually when no payload is
+  active and the task is removed. If the folder already exists, its owner
+  (Administrators, SYSTEM or current user) and the absence of a
+  link/junction are checked before any drop; only administrators and `SYSTEM`
+  can write to it.
 - The shared section, wake-up event and publish mutex are in `Local\` with an
   `Everyone` DACL: any process in the session can read/modify the request,
   signal the event or take the mutex while the payload is running (purely
   cosmetic setting).
 - Self-checks: `WindowShadowTuner.exe selfcheck` covers argument parsing,
-  bounds, normalization, language, theme, `PsSingleQuote`, task XML parsing,
-  version, version comparison and release tag extraction;
+  bounds, normalization, reset, language, theme, `PsSingleQuote`, task XML
+  parsing, the `schtasks` fallback, `RunHiddenCapture`/`RunHidden`, version,
+  version comparison and release tag extraction;
   `tools\selfcheck.cmd` covers both hooks (prologues and start of the
   functions replaced by MinHook), the scales, the cache key, the encoded
   colour and `PackRequest`/`UnpackRequest` (`--logic-only` for the pure

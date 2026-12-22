@@ -344,17 +344,9 @@ bool IsTrustedStagingDir(const std::wstring& dir) {
 // personnels (ex. C:\Perso) : LoadLibraryW y échouerait. On copie donc le
 // payload dans %ProgramData%\WindowShadowTuner, lisible par Everyone, avant
 // de l'injecter. Seuls les administrateurs et SYSTEM peuvent y écrire.
-bool StagePayload(const std::wstring& source, std::wstring& stagedPath,
-                  DWORD* error) {
-    wchar_t base[MAX_PATH];
-    const DWORD length =
-        GetEnvironmentVariableW(L"ProgramData", base, MAX_PATH);
-    if (length == 0 || length >= MAX_PATH) {
-        *error = ERROR_ENVVAR_NOT_FOUND;
-        return false;
-    }
-    const std::wstring dir = std::wstring(base, length) + L"\\WindowShadowTuner";
-
+// Crée le dossier s'il manque, vérifie son propriétaire s'il existe, puis
+// impose la DACL : lecture/exécution à Everyone, écriture aux admins et SYSTEM.
+bool EnsureProtectedDir(const std::wstring& dir, DWORD* error) {
     PSECURITY_DESCRIPTOR sd = nullptr;
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
             L"D:P(A;OICI;GRGX;;;WD)(A;OICI;GA;;;BA)(A;OICI;GA;;;SY)",
@@ -378,7 +370,6 @@ bool StagePayload(const std::wstring& source, std::wstring& stagedPath,
             return false;
         }
     }
-    // Réapplique la DACL au cas où le dossier existait déjà autrement.
     if (!SetFileSecurityW(dir.c_str(),
                           DACL_SECURITY_INFORMATION |
                               PROTECTED_DACL_SECURITY_INFORMATION,
@@ -388,9 +379,56 @@ bool StagePayload(const std::wstring& source, std::wstring& stagedPath,
         return false;
     }
     LocalFree(sd);
+    return true;
+}
 
-    stagedPath = dir + L"\\WindowShadowTunerPayload.dll";
+bool StagePayload(const std::wstring& source, std::wstring& stagedPath,
+                  DWORD* error) {
+    const std::wstring dir = ProgramDataWstDir();
+    if (dir.empty()) {
+        *error = ERROR_ENVVAR_NOT_FOUND;
+        return false;
+    }
+    if (!EnsureProtectedDir(dir, error)) {
+        return false;
+    }
+    stagedPath = dir + L"\\" + kPayloadDll;
     if (!CopyFileW(source.c_str(), stagedPath.c_str(), FALSE)) {
+        *error = GetLastError();
+        return false;
+    }
+    return true;
+}
+
+bool SamePath(const std::wstring& a, const std::wstring& b) {
+    return _wcsicmp(a.c_str(), b.c_str()) == 0;
+}
+
+// Copie l'exécutable et sa DLL payload dans un dossier protégé : la tâche
+// d'ouverture de session les lance en administrateur, hors d'un dossier que
+// l'utilisateur pourrait remplacer.
+bool StageTaskFiles(std::wstring& stagedExe, DWORD* error) {
+    const std::wstring root = ProgramDataWstDir();
+    if (root.empty()) {
+        *error = ERROR_ENVVAR_NOT_FOUND;
+        return false;
+    }
+    const std::wstring taskDir = root + L"\\task";
+    if (!EnsureProtectedDir(root, error) ||
+        !EnsureProtectedDir(taskDir, error)) {
+        return false;
+    }
+    const std::wstring sourceExe = ModuleDir() + L"WindowShadowTuner.exe";
+    const std::wstring sourcePayload = PayloadBinPath();
+    const std::wstring destPayload = taskDir + L"\\" + kPayloadDll;
+    stagedExe = taskDir + L"\\WindowShadowTuner.exe";
+    if (!SamePath(sourcePayload, destPayload) &&
+        !CopyFileW(sourcePayload.c_str(), destPayload.c_str(), FALSE)) {
+        *error = GetLastError();
+        return false;
+    }
+    if (!SamePath(sourceExe, stagedExe) &&
+        !CopyFileW(sourceExe.c_str(), stagedExe.c_str(), FALSE)) {
         *error = GetLastError();
         return false;
     }
@@ -433,6 +471,7 @@ InjectionResult InjectDll(DWORD pid, const std::wstring& dllPath) {
         return result;
     }
 
+    bool keepRemote = false;
     if (!WriteProcessMemory(process, remote, dllPath.c_str(), bytes,
                             nullptr)) {
         result.step = 4;
@@ -454,7 +493,9 @@ InjectionResult InjectDll(DWORD pid, const std::wstring& dllPath) {
             } else {
                 const DWORD wait = WaitForSingleObject(thread, 5000);
                 DWORD moduleBase = 0;
-                GetExitCodeThread(thread, &moduleBase);
+                if (wait == WAIT_OBJECT_0) {
+                    GetExitCodeThread(thread, &moduleBase);
+                }
                 CloseHandle(thread);
                 if (wait != WAIT_OBJECT_0 || moduleBase == 0) {
                     result.step = 7;
@@ -462,11 +503,16 @@ InjectionResult InjectDll(DWORD pid, const std::wstring& dllPath) {
                 } else {
                     result.ok = true;
                 }
+                // En cas de timeout, le thread distant peut encore lire le
+                // chemin : ne pas libérer ce bloc (fuite minime, DWM redémarre).
+                keepRemote = wait != WAIT_OBJECT_0;
             }
         }
     }
 
-    VirtualFreeEx(process, remote, 0, MEM_RELEASE);
+    if (!keepRemote) {
+        VirtualFreeEx(process, remote, 0, MEM_RELEASE);
+    }
     CloseHandle(process);
     return result;
 }
@@ -683,10 +729,11 @@ int CmdOff() {
 int CmdReset() {
     // Valeurs neutres (100 % / 100 % = ombre d'origine), sans changer l'état
     // activé/désactivé : un réglage désactivé ne déclenche donc pas d'UAC.
-    if (ReadDword(L"Enabled", 0) != 0) {
-        return CmdEnable(true, wst::kDefaultIntensity, true, wst::kDefaultSize);
+    const Config reset = ResetConfigValues(LoadConfig());
+    if (reset.enabled) {
+        return CmdEnable(true, reset.intensity, true, reset.size);
     }
-    if (!SaveSettings(0, wst::kDefaultIntensity, wst::kDefaultSize)) {
+    if (!SaveSettings(0, reset.intensity, reset.size)) {
         wprintf(T(L"Impossible d'enregistrer le réglage dans HKCU.\n",
                   L"Unable to save the setting in HKCU.\n"));
         return 2;
@@ -808,6 +855,19 @@ int RunCliSelfCheck() {
           L"NormalizeConfig borne intensité et taille",
           L"NormalizeConfig clamps intensity and size");
 
+    Config resetCfg;
+    resetCfg.enabled = false;
+    resetCfg.intensity = 50;
+    resetCfg.size = 120;
+    const Config resetOff = ResetConfigValues(resetCfg);
+    resetCfg.enabled = true;
+    const Config resetOn = ResetConfigValues(resetCfg);
+    check(!resetOff.enabled && resetOff.intensity == 100 &&
+              resetOff.size == 100 && resetOn.enabled &&
+              resetOn.intensity == 100 && resetOn.size == 100,
+          L"ResetConfigValues : 100 %/100 %, état inchangé",
+          L"ResetConfigValues: 100%/100%, state unchanged");
+
     check(!ResolveEnglish(1) && ResolveEnglish(2) &&
               NormalizeLanguageMode(7) == 0,
           L"résolution de la langue (fr, en, mode invalide)",
@@ -888,6 +948,26 @@ int RunCliSelfCheck() {
     check(DecodeConsoleText("plain ASCII") == L"plain ASCII",
           L"DecodeConsoleText (ASCII)",
           L"DecodeConsoleText (ASCII)");
+
+    std::string capture;
+    DWORD captureCode = 1;
+    const std::wstring echoCmd =
+        L"\"" + SystemExe(L"\\cmd.exe") + L"\" /d /c echo WST-capture-ok";
+    check(RunHiddenCapture(echoCmd, capture, &captureCode) &&
+              captureCode == 0 &&
+              DecodeConsoleText(capture).find(L"WST-capture-ok") !=
+                  std::wstring::npos,
+          L"RunHiddenCapture capture la sortie d'une commande",
+          L"RunHiddenCapture captures command output");
+    DWORD hiddenCode = 1;
+    check(RunHidden(echoCmd, &hiddenCode) && hiddenCode == 0,
+          L"RunHidden attend la fin de la commande",
+          L"RunHidden waits for the command to finish");
+    check(QueryTaskStateViaSchtasks(L"C:\\X\\WindowShadowTuner.exe",
+                                    L"WindowShadowTunerSelfcheckAbsent") ==
+              TaskState::Missing,
+          L"QueryTaskStateViaSchtasks : tâche absente -> absente",
+          L"QueryTaskStateViaSchtasks: missing task -> missing");
 
     if (failures == 0) {
         wprintf(T(L"Self-check OK\n", L"Self-check OK\n"));
@@ -994,8 +1074,7 @@ int CmdVersion() {
 int CmdUpdateCheck() {
     std::wstring latest;
     std::wstring error;
-    if (!CheckForUpdate(L"WindowShadowTuner", L"WindowShadowTuner", latest,
-                        error)) {
+    if (!CheckForUpdate(L"WindowShadowTuner", latest, error)) {
         wprintf(T(L"Impossible de vérifier les mises à jour : %ls\n",
                   L"Cannot check for updates: %ls\n"),
                 error.c_str());
@@ -1003,10 +1082,11 @@ int CmdUpdateCheck() {
     }
     if (IsNewerVersion(latest, WST_VERSION_WSTRING)) {
         wprintf(T(L"Nouvelle version disponible : %ls (actuelle : %ls)\n"
-                  L"Lien : https://github.com/JC-LGMS/WindowShadowTuner/releases/tag/v%ls\n",
+                  L"Lien : %ls/releases/tag/v%ls\n",
                   L"Update available: %ls (current: %ls)\n"
-                  L"Link: https://github.com/JC-LGMS/WindowShadowTuner/releases/tag/v%ls\n"),
-                latest.c_str(), WST_VERSION_WSTRING, latest.c_str());
+                  L"Link: %ls/releases/tag/v%ls\n"),
+                latest.c_str(), WST_VERSION_WSTRING, kWstRepoUrl,
+                latest.c_str());
     } else {
         wprintf(T(L"Dernière version : %ls (à jour)\n",
                   L"Latest version: %ls (up to date)\n"),
@@ -1022,7 +1102,7 @@ int CmdAbout() {
           L"fenêtres de Windows 11.\n"
           L"Licence : GPL-3.0-or-later\n"
           L"Copyright (C) 2026 Jean-Cyril Poiraud <jclgms@gmail.com>\n"
-          L"Dépôt : https://github.com/JC-LGMS/WindowShadowTuner\n"
+          L"Dépôt : %ls\n"
           L"Remerciements : HaVeN80 (mod Windhawk « Windows Shadows Tuner », "
           L"GPL-3.0), MinHook de Tsuda Kageyu (BSD 2-Clause), Pillow.\n",
           L"WindowShadowTuner %s\n"
@@ -1030,10 +1110,10 @@ int CmdAbout() {
           L"shadows.\n"
           L"License: GPL-3.0-or-later\n"
           L"Copyright (C) 2026 Jean-Cyril Poiraud <jclgms@gmail.com>\n"
-          L"Repository: https://github.com/JC-LGMS/WindowShadowTuner\n"
+          L"Repository: %ls\n"
           L"Acknowledgements: HaVeN80 (Windhawk mod \"Windows Shadows Tuner\", "
           L"GPL-3.0), MinHook by Tsuda Kageyu (BSD 2-Clause), Pillow.\n"),
-        WST_VERSION_WSTRING);
+        WST_VERSION_WSTRING, kWstRepoUrl);
     return 0;
 }
 
@@ -1085,10 +1165,20 @@ int CmdAutostart(const wchar_t* action) {
         return 0;
     }
     if (enable) {
-        const std::wstring exe = ModuleDir() + L"WindowShadowTuner.exe";
-        if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        const std::wstring sourceExe = ModuleDir() + L"WindowShadowTuner.exe";
+        if (GetFileAttributesW(sourceExe.c_str()) == INVALID_FILE_ATTRIBUTES) {
             wprintf(T(L"WindowShadowTuner.exe introuvable.\n",
                       L"WindowShadowTuner.exe not found.\n"));
+            return 1;
+        }
+        std::wstring exe;
+        DWORD stageError = 0;
+        if (!StageTaskFiles(exe, &stageError)) {
+            wprintf(T(L"Impossible de préparer la copie protégée pour la "
+                      L"tâche planifiée (erreur %lu).\n",
+                      L"Unable to prepare the protected copy for the "
+                      L"scheduled task (error %lu).\n"),
+                    stageError);
             return 1;
         }
         // Enregistrement via les cmdlets ScheduledTasks (PowerShell encodé en
