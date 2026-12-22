@@ -16,7 +16,7 @@
 #include <cstdio>
 #include <cstring>
 
-#include "../src/WindowShadowShared.h"
+#include "../src/common/WindowShadowShared.h"
 
 namespace {
 
@@ -107,37 +107,18 @@ bool CheckScaled(const Sample& actual, const Sample& base, float sizeScale,
 
 int wmain(int argc, wchar_t** argv) {
     _setmode(_fileno(stdout), _O_U8TEXT);
-    const wchar_t* payloadPath =
-        argc > 1 ? argv[1] : L"bin\\WindowShadowTunerPayload.dll";
+    bool logicOnly = false;
+    const wchar_t* payloadPath = L"bin\\WindowShadowTunerPayload.dll";
+    for (int i = 1; i < argc; ++i) {
+        if (wcscmp(argv[i], L"--logic-only") == 0) {
+            logicOnly = true;
+        } else {
+            payloadPath = argv[i];
+        }
+    }
 
-    HMODULE udwm = LoadLibraryW(L"C:\\Windows\\System32\\uDWM.dll");
-    if (!udwm) {
-        wprintf(L"uDWM.dll : chargement impossible (erreur %lu)\n",
-                GetLastError());
-        return 1;
-    }
-    // Mêmes contrôles que le payload, avec les constantes partagées.
-    const auto* udwmBase = reinterpret_cast<const BYTE*>(udwm);
-    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(udwmBase);
-    const auto* nt = (dos->e_magic == IMAGE_DOS_SIGNATURE)
-                         ? reinterpret_cast<const IMAGE_NT_HEADERS64*>(
-                               udwmBase + dos->e_lfanew)
-                         : nullptr;
-    if (!nt || nt->Signature != IMAGE_NT_SIGNATURE ||
-        nt->FileHeader.TimeDateStamp != wst::kUdwmTimeDateStamp ||
-        nt->OptionalHeader.SizeOfImage != wst::kUdwmSizeOfImage ||
-        memcmp(udwmBase + wst::kUdwmGetShadowParametersRva,
-               wst::kUdwmExpectedPrologue,
-               sizeof(wst::kUdwmExpectedPrologue)) != 0 ||
-        memcmp(udwmBase + wst::kUdwmGetBorderBrushRva,
-               wst::kUdwmExpectedBorderBrushPrologue,
-               sizeof(wst::kUdwmExpectedBorderBrushPrologue)) != 0) {
-        wprintf(L"uDWM.dll ne correspond pas aux constantes de "
-                L"WindowShadowShared.h : mettre à jour la cible.\n");
-        return 1;
-    }
-    const auto fn = reinterpret_cast<GetShadowParameters_t>(
-        reinterpret_cast<const BYTE*>(udwm) + wst::kUdwmGetShadowParametersRva);
+    HMODULE udwm = nullptr;
+    GetShadowParameters_t fn = nullptr;
 
     // Clé de cache et couleur codée (logique pure, sans uDWM).
     bool keysOk = true;
@@ -200,6 +181,46 @@ int wmain(int argc, wchar_t** argv) {
         }
     }
     Check(packOk, L"PackRequest/UnpackRequest : aller-retour exact");
+
+    if (logicOnly) {
+        if (g_failures == 0) {
+            wprintf(L"Self-check logique OK\n");
+            return 0;
+        }
+        wprintf(L"Self-check en échec : %d contrôle(s)\n", g_failures);
+        return 1;
+    }
+
+    udwm = LoadLibraryW(L"C:\\Windows\\System32\\uDWM.dll");
+    if (!udwm) {
+        wprintf(L"uDWM.dll : chargement impossible (erreur %lu) - test "
+                L"payload ignoré\n",
+                GetLastError());
+        return 3;
+    }
+    // Mêmes contrôles que le payload, avec les constantes partagées.
+    const auto* udwmBase = reinterpret_cast<const BYTE*>(udwm);
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(udwmBase);
+    const auto* nt = (dos->e_magic == IMAGE_DOS_SIGNATURE)
+                         ? reinterpret_cast<const IMAGE_NT_HEADERS64*>(
+                               udwmBase + dos->e_lfanew)
+                         : nullptr;
+    if (!nt || nt->Signature != IMAGE_NT_SIGNATURE ||
+        nt->FileHeader.TimeDateStamp != wst::kUdwmTimeDateStamp ||
+        nt->OptionalHeader.SizeOfImage != wst::kUdwmSizeOfImage ||
+        memcmp(udwmBase + wst::kUdwmGetShadowParametersRva,
+               wst::kUdwmExpectedPrologue,
+               sizeof(wst::kUdwmExpectedPrologue)) != 0 ||
+        memcmp(udwmBase + wst::kUdwmGetBorderBrushRva,
+               wst::kUdwmExpectedBorderBrushPrologue,
+               sizeof(wst::kUdwmExpectedBorderBrushPrologue)) != 0) {
+        wprintf(L"uDWM.dll ne correspond pas aux constantes de "
+                L"WindowShadowShared.h : test payload ignoré (mettre à jour "
+                L"la cible).\n");
+        return 3;
+    }
+    fn = reinterpret_cast<GetShadowParameters_t>(
+        reinterpret_cast<const BYTE*>(udwm) + wst::kUdwmGetShadowParametersRva);
 
     SetLastError(0);
     HANDLE mapping = CreateFileMappingW(

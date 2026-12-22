@@ -30,7 +30,7 @@
 #include <cstring>
 
 #include "MinHook.h"
-#include "../WindowShadowShared.h"
+#include "../common/WindowShadowShared.h"
 
 namespace {
 

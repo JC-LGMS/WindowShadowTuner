@@ -29,9 +29,10 @@
 #include <cwchar>
 #include <string>
 
-#include "../AppCommon.h"
-#include "../Version.h"
-#include "../WindowShadowShared.h"
+#include "../common/AppCommon.h"
+#include "../common/UpdateCheck.h"
+#include "../common/Version.h"
+#include "../common/WindowShadowShared.h"
 
 namespace {
 
@@ -750,6 +751,22 @@ int RunCliSelfCheck() {
     check(wcslen(WST_VERSION_WSTRING) > 0 && WST_VERSION_MAJOR >= 1,
           L"version generee non vide", L"non-empty generated version");
 
+    std::wstring updateTag;
+    check(IsNewerVersion(L"1.0.10", L"1.0.9") &&
+              IsNewerVersion(L"1.1.0", L"1.0.9") &&
+              !IsNewerVersion(L"1.0.9", L"1.0.9") &&
+              !IsNewerVersion(L"1.0.2", L"1.0.3") &&
+              IsNewerVersion(L"1.0.0", L"1.0.0-dev") &&
+              !IsNewerVersion(L"1.0.0-dev", L"1.0.0"),
+          L"comparaison de versions (1.0.10, 1.1.0, egal, inferieur)",
+          L"version comparison (1.0.10, 1.1.0, equal, lower)");
+    check(ExtractReleaseTag("{\"tag_name\":\"v1.2.3\"}", updateTag) &&
+              updateTag == L"1.2.3" &&
+              !ExtractReleaseTag("{\"body\":\"test\"}", updateTag) &&
+              !ExtractReleaseTag("{\"tag_name\":\"v1.2.x\"}", updateTag),
+          L"extraction du tag de release GitHub",
+          L"GitHub release tag extraction");
+
     check(PsSingleQuote(L"a'b") == L"'a''b'",
           L"PsSingleQuote double l'apostrophe",
           L"PsSingleQuote doubles the apostrophe");
@@ -881,6 +898,30 @@ int CmdTheme(const wchar_t* action) {
 
 int CmdVersion() {
     wprintf(L"WindowShadowTuner %s\n", WST_VERSION_WSTRING);
+    return 0;
+}
+
+int CmdUpdateCheck() {
+    std::wstring latest;
+    std::wstring error;
+    if (!CheckForUpdate(L"WindowShadowTuner", L"WindowShadowTuner", latest,
+                        error)) {
+        wprintf(T(L"Impossible de vérifier les mises à jour : %ls\n",
+                  L"Cannot check for updates: %ls\n"),
+                error.c_str());
+        return 1;
+    }
+    if (IsNewerVersion(latest, WST_VERSION_WSTRING)) {
+        wprintf(T(L"Nouvelle version disponible : %ls (actuelle : %ls)\n"
+                  L"Lien : https://github.com/JC-LGMS/WindowShadowTuner/releases/tag/v%ls\n",
+                  L"Update available: %ls (current: %ls)\n"
+                  L"Link: https://github.com/JC-LGMS/WindowShadowTuner/releases/tag/v%ls\n"),
+                latest.c_str(), WST_VERSION_WSTRING, latest.c_str());
+    } else {
+        wprintf(T(L"Dernière version : %ls (à jour)\n",
+                  L"Latest version: %ls (up to date)\n"),
+                WST_VERSION_WSTRING);
+    }
     return 0;
 }
 
@@ -1168,6 +1209,8 @@ void PrintUsage() {
         L"      affiche la version (alias : --version, -v)\n"
         L"  WindowShadowTuner.exe about\n"
         L"      informations sur l'application (version, licence, dépôt)\n"
+        L"  WindowShadowTuner.exe update-check\n"
+        L"      vérifie si une nouvelle version est publiée (opt-in, réseau)\n"
         L"  WindowShadowTuner.exe reload\n"
         L"      remplace le payload chargé dans dwm.exe par la version de "
         L"bin\\ (redémarre\n"
@@ -1203,6 +1246,8 @@ void PrintUsage() {
         L"      show the version (aliases: --version, -v)\n"
         L"  WindowShadowTuner.exe about\n"
         L"      application information (version, license, repository)\n"
+        L"  WindowShadowTuner.exe update-check\n"
+        L"      checks for a newer published version (opt-in, network)\n"
         L"  WindowShadowTuner.exe reload\n"
         L"      replace the payload loaded in dwm.exe with the build from "
         L"bin\\ (restarts\n"
@@ -1340,6 +1385,9 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (command == L"about" && argc == 2) {
         return CmdAbout();
+    }
+    if (command == L"update-check" && argc == 2) {
+        return CmdUpdateCheck();
     }
     if (command == L"reload") {
         if (argc != 2) {

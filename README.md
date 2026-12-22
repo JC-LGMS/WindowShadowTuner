@@ -1,3 +1,5 @@
+**Français** | [English](README.en.md)
+
 # WindowShadowTuner
 
 Règle la **taille/le flou** et l'**intensité** des ombres natives des fenêtres de
@@ -38,6 +40,19 @@ l'outil ne dépend d'aucun logiciel externe.
   diffère de la copie chargée dans `dwm.exe`, `status` l'indique, `on`/`apply`
   avertissent et l'interface affiche `À recharger` ; `WindowShadowTuner.exe
   reload` (administrateur) redémarre `dwm.exe` puis réinjecte la nouvelle DLL.
+- **Vérification opt-in des mises à jour** : bouton « Vérifier les mises à
+  jour » dans le panneau À propos ou commande `update-check` (API GitHub
+  Releases via WinHTTP, délais et limite de taille ; aucun appel automatique,
+  aucun téléchargement ni exécution).
+
+## Téléchargement
+
+Les versions publiées sont disponibles dans les
+[releases GitHub](https://github.com/JC-LGMS/WindowShadowTuner/releases)
+(archive `WindowShadowTuner-vX.Y.Z.zip` avec les exécutables, la DLL payload,
+la licence et la documentation). Un push sur `main` touchant `src/` ou
+`build.cmd` déclenche le workflow GitHub Actions qui compile, teste et publie
+automatiquement la release patch suivante taguée `vX.Y.Z`.
 
 ## Utilisation
 
@@ -78,10 +93,13 @@ cd bin
   payload dans `dwm.exe` (`Absent`, `Démarrage`, `Hooks installés`, `Refusé`,
   `À recharger` si `bin\WindowShadowTunerPayload.dll` diffère de la copie
   chargée), réglage appliqué oui/non, version `uDWM` prise en charge.
-- **Pied de fenêtre** : bouton **À propos** (panneau modal avec nom, version,
-  description, licence GPL-3.0-or-later, copyright, lien cliquable vers le
-  dépôt GitHub, remerciements et bouton Fermer) et numéro de version centré
-  (`v1.0.<n>`).
+- **Pied de fenêtre** : bouton **À propos** (panneau modal harmonisé avec
+  KeyBacklight Sync et TraySlim : nom, version, description, licence
+  GPL-3.0-or-later, copyright, lien cliquable vers le dépôt GitHub et vers la
+  release si une version plus récente est trouvée, remerciements, statut de
+  mise à jour, bouton « Vérifier les mises à jour » grisé pendant la
+  vérification et bouton **Fermer** accentué, fenêtre 480 × 470) et numéro de
+  version centré (`vX.Y.Z`).
 - Fermer la fenêtre quitte l'interface ; le payload continue de régler les
   ombres dans `dwm.exe`. Une deuxième exécution de l'interface ramène la
   fenêtre existante au premier plan. Les modifications faites par le CLI
@@ -110,6 +128,7 @@ cd bin
 .\WindowShadowTuner.exe theme dark                  # force le thème sombre (ou light, auto)
 .\WindowShadowTuner.exe version                     # version (alias : --version, -v)
 .\WindowShadowTuner.exe about                       # informations sur l'application
+.\WindowShadowTuner.exe update-check                # vérifie si une nouvelle version est publiée (opt-in, réseau)
 .\WindowShadowTuner.exe reload                      # remplace le payload chargé par la version de bin\ (redémarre dwm.exe ; administrateur)
 .\WindowShadowTuner.exe selfcheck                   # auto-contrôle du CLI (sans dwm.exe ni registre)
 .\WindowShadowTuner.exe help                        # aide (aussi --help, -h, /?)
@@ -125,15 +144,25 @@ cd bin
   `HKCU\Software\WindowShadowTuner\GuiTheme` ; `theme` sans argument l'affiche,
   `theme auto|light|dark|status` (ou `clair`/`sombre`) le règle. L'interface
   ouverte le reprend au plus tard 10 s après (ou à la prochaine activation).
-- **Version automatique** : `build.cmd` appelle `tools\version.ps1`, qui génère
-  `build\Version.generated.h` à partir de Git : `1.0.<nombre de commits>` (avec
-  suffixe `-dirty` si des fichiers suivis sont modifiés localement). Aucun
-  numéro à modifier à la main : chaque commit poussé incrémente la version au
-  build suivant. Elle est affichée en pied d'interface, dans le panneau
-  À propos, dans `status`, `version`, `about` et dans les propriétés Windows des
-  exécutables (`FileVersion`/`ProductVersion`, ressource `.rc`). Un clone
-  superficiel doit contenir l'historique complet (`fetch-depth: 0`) pour un
-  numéro exact.
+- **Version par tags Git** : `build.cmd` appelle `tools\version.ps1`, qui génère
+  `build\Version.generated.h` à partir des tags `vX.Y.Z` (en CI, depuis
+  `APP_VERSION` calculé à partir du dernier tag ; en local, dernier tag avec
+  suffixe `-dev`/`-dirty` si HEAD n'est pas exactement sur un tag). Aucun
+  numéro à modifier ni fichier de version à commiter. Elle est affichée en pied
+  d'interface, dans le panneau À propos, dans `status`, `version`, `about` et
+  dans les propriétés Windows des exécutables (`FileVersion`/`ProductVersion`,
+  ressource `.rc`). Un clone superficiel doit contenir l'historique complet
+  (`fetch-depth: 0`) pour un numéro exact. CI (`.github\workflows\release.yml`) :
+  push sur `main` touchant `src/**` ou `build.cmd` (et lancement manuel) →
+  build, auto-contrôles, smoke test, tag patch suivant `vX.Y.Z` et release
+  (binaires, payload, README et CHANGELOG FR/EN, `LICENSE`, `SHA256SUMS.txt`,
+  zip portable) une fois la version du binaire vérifiée égale au tag ; les
+  pull requests exécutent build et tests sans release ; actions épinglées SHA
+  et Dependabot actif.
+- `update-check` est strictement opt-in : appel WinHTTP uniquement sur demande
+  explicite (CLI ou bouton), timeouts, limite de taille, aucun téléchargement
+  automatique ; code 0 si à jour ou version plus récente trouvée, 1 en cas
+  d'erreur réseau/HTTP (par exemple dépôt sans release publiée).
 - Les réglages (`Enabled`, `Intensity`, `Size`) sont enregistrés dans
   `HKCU\Software\WindowShadowTuner`. `apply` active le réglage ; `apply` sans
   option équivaut à `on`.
@@ -272,8 +301,11 @@ build.cmd
 
 Prérequis :
 
-- Visual Studio 2019 Build Tools (MSVC 14.29 x64, `vcvars64.bat`) — chemin à
-  adapter dans `build.cmd` si l'installation diffère ;
+- Visual Studio 2019 Build Tools ou version ultérieure avec la charge de
+  travail C++ x64 (détection via `vswhere.exe`, repli sur Visual Studio 2019
+  Build Tools) ; dernière norme C++ supportée par le compilateur
+  (`/std:c++23` ou `/std:c++23preview` sur un Visual Studio récent, repli
+  `/std:c++20`) ; Windows SDK avec WinHTTP (`winhttp.lib`) ;
 - MinHook 1.3.3 vendorisé dans `third_party\minhook` (BSD 2-Clause, copié du
   projet SoundIconHider).
 
@@ -295,11 +327,12 @@ charger la nouvelle version.
 ### Auto-vérification (sans toucher à dwm.exe)
 
 ```bat
-tools\selfcheck.cmd
+tools\selfcheck.cmd --logic-only   rem  contrôles purs, sans uDWM ni payload
+tools\selfcheck.cmd                rem  contrôles complets si uDWM correspond
 ```
 
 Le test charge `uDWM.dll` et le payload dans son propre processus, vérifie que
-`uDWM.dll` correspond aux constantes partagées de `WindowShadowShared.h`
+`uDWM.dll` correspond aux constantes partagées de `src\common\WindowShadowShared.h`
 (horodatage, taille d'image et prologues de `GetShadowParameters` et
 `GetBorderBrush`), contrôle la clé de cache (nulle pour l'ombre d'origine,
 unique sur 16 bits pour tous les réglages), la couleur codée (distincte de
@@ -312,7 +345,11 @@ contrôle aussi que MinHook a bien remplacé le début des deux fonctions ciblé
 Il refuse de s'exécuter si un payload tourne déjà dans la session (section déjà
 créée). Pour chaque requête, il effectue lui-même la bascule
 `SPI_SETDROPSHADOW` de façon synchrone (comme le CLI), sans laisser de bascule
-en cours à sa sortie.
+en cours à sa sortie. Avec `--logic-only`, seuls les contrôles purs (clé de
+cache, couleur codée, `PackRequest`/`UnpackRequest`) sont exécutés, sans
+toucher à `uDWM.dll` ni à la section partagée ; si `uDWM.dll` ne correspond pas
+à la cible, le mode complet s'arrête avec le code 3 (ignoré explicitement par
+la CI) et laisse le réglage en cours intact.
 
 Le CLI a son propre auto-contrôle, sans toucher à `dwm.exe` ni au registre :
 
@@ -323,13 +360,16 @@ Le CLI a son propre auto-contrôle, sans toucher à `dwm.exe` ni au registre :
 Il vérifie l'analyse des nombres (`ParseDword`), les bornes d'intensité et de
 taille/flou, la normalisation de la configuration, la résolution de langue
 (`fr`, `en`, mode invalide), l'analyse du thème (`auto`, `light`, `dark`,
-`clair`, `sombre`, invalide), l'échappement PowerShell (`PsSingleQuote`) et la
+`clair`, `sombre`, invalide), l'échappement PowerShell (`PsSingleQuote`), la
 lecture du XML d'une tâche planifiée (activée, désactivée, périmée, absente,
-entités XML).
+entités XML), la version générée non vide, la comparaison de versions et
+l'extraction du `tag_name` de release GitHub. Un test de fumée CLI hors réseau
+(`tests\smoke-cli.ps1`) vérifie `version`, `help`, `about`, `selfcheck` et le
+code 2 d'une commande inconnue ; il est exécuté par la CI.
 
 ## Compatibilité
 
-Constantes ciblées (définies une seule fois dans `src\WindowShadowShared.h` et
+Constantes ciblées (définies une seule fois dans `src\common\WindowShadowShared.h` et
 utilisées par le payload, l'interface et les auto-tests) :
 
 | Élément | Valeur |
@@ -380,7 +420,7 @@ le payload **refuse de s'accrocher** (aucun crash) et le CLI affiche par exemple
 5. Reporter `kUdwmTimeDateStamp`, `kUdwmSizeOfImage`,
    `kUdwmGetShadowParametersRva`, `kUdwmExpectedPrologue`,
    `kUdwmGetBorderBrushRva`, `kUdwmExpectedBorderBrushPrologue` et
-   `kUdwmVersion` dans `src\WindowShadowShared.h` (seul fichier à modifier :
+   `kUdwmVersion` dans `src\common\WindowShadowShared.h` (seul fichier à modifier :
    payload, interface et auto-tests les lisent), puis recompiler
    (`build.cmd`), lancer `tools\selfcheck.cmd` (payload non chargé) et
    `WindowShadowTuner.exe selfcheck`.
@@ -426,12 +466,13 @@ le payload **refuse de s'accrocher** (aucun crash) et le CLI affiche par exemple
   que le payload tourne (réglage purement cosmétique).
 - Auto-contrôles : `WindowShadowTuner.exe selfcheck` couvre l'analyse des
   arguments, les bornes, la normalisation, la langue, le thème,
-  `PsSingleQuote` et la lecture du XML de tâche ; `tools\selfcheck.cmd` couvre
+  `PsSingleQuote`, la lecture du XML de tâche, la version, la comparaison de
+  versions et l'extraction du tag de release ; `tools\selfcheck.cmd` couvre
   les deux hooks (prologues et début des fonctions remplacé par MinHook), les
   échelles, la clé de cache, la couleur codée et `PackRequest`/`UnpackRequest`
-  (il refuse si un payload tourne). Ni l'injection réelle, ni `reload`, ni la
-  création de la tâche via PowerShell ne sont couvertes automatiquement
-  (testées à la main).
+  (`--logic-only` pour les seuls contrôles purs ; il refuse si un payload
+  tourne). Ni l'injection réelle, ni `reload`, ni la création de la tâche via
+  PowerShell ne sont couvertes automatiquement (testées à la main).
 - Mise à l'échelle seulement ; pas de décalage directionnel, pas d'ombres
   dynamiques selon la position de la fenêtre, pas de réglage par application.
 - Interface graphique : pas d'icône de zone de notification ni de fermeture
@@ -448,7 +489,8 @@ le payload **refuse de s'accrocher** (aucun crash) et le CLI affiche par exemple
   choisie d'après la langue d'affichage de Windows (testé sur un Windows en
   français) ; l'anglais forcé a été testé (interface et CLI). Les messages de
   diagnostic techniques du payload (`uDWM.dll: unsupported build…`,
-  `MinHook: …`) restent en anglais ; le README n'est qu'en français.
+  `MinHook: …`) restent en anglais. Documentation bilingue : `README.md` /
+  `README.en.md` et `CHANGELOG.md` / `CHANGELOG.en.md` (le français fait foi).
 - L'injection de DLL peut être signalée par un antivirus/EDR.
 - Pendant chaque application, « Afficher les ombres sous les fenêtres » est
   brièvement désactivé puis réactivé (≈ 300 ms) par le processus appelant (CLI
@@ -467,20 +509,28 @@ le payload **refuse de s'accrocher** (aucun crash) et le CLI affiche par exemple
 
 ```
 build.cmd                                    compilation (CLI, GUI, payload)
-src\WindowShadowShared.h                     état partagé, constantes uDWM (source unique)
-src\Version.h / build\Version.generated.h    version générée depuis Git (tools\version.ps1)
-src\AppCommon.h                              aides partagées CLI/interface (HKCU, langue, tâche, section)
+tools\version.ps1                            génère build\Version.generated.h depuis les tags Git / APP_VERSION
+.github\workflows\release.yml                CI GitHub Actions (build/tests sur PR ; release patch automatique sur main)
+.github\dependabot.yml                       mises à jour hebdomadaires des GitHub Actions
+src\common\WindowShadowShared.h              état partagé, constantes uDWM (source unique)
+src\common\Version.h / build\Version.generated.h  version générée (tools\version.ps1)
+src\common\AppCommon.h                       aides partagées CLI/interface (HKCU, langue, tâche, section)
+src\common\UpdateCheck.cpp/.h                vérification opt-in des mises à jour (WinHTTP)
 src\payload\WindowShadowTunerPayload.cpp     DLL injectée (hook uDWM)
 src\injector\WindowShadowTuner.cpp           CLI (réglage, injection, statut, reload, selfcheck)
 src\gui\WindowShadowTunerGui.cpp             interface graphique Win32/GDI+
 src\WindowShadowTuner.rc / .ico              icône et version des exécutables
 assets\appicon.png                           source 1024 px de l'icône
-tools\version.ps1                            génère la version automatique (git)
 tools\make_icon.py                           régénère l'icône (Pillow)
-tools\selfcheck.cpp / tools\selfcheck.cmd    auto-vérification du hook
+tools\selfcheck.cpp / tools\selfcheck.cmd    auto-vérification du hook (--logic-only, skip code 3 si uDWM diffère)
 tools\resolve-symbol.cpp                     résolution PDB/RVA/prologue (DbgHelp)
+tests\smoke-cli.ps1                          test de fumée CLI hors réseau
 third_party\minhook\                         MinHook 1.3.3 (BSD 2-Clause)
 LICENSE                                      GPL-3.0
+AGENTS.md                                    consignes du projet (français uniquement)
+README.md                                    README français (ce fichier)
+README.en.md                                 README anglais
+CHANGELOG.md / CHANGELOG.en.md               historique des versions et erreurs/problèmes FR/EN
 ```
 
 ## Licence

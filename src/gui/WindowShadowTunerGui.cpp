@@ -26,9 +26,10 @@ using std::min;
 #include <commctrl.h>
 #include <shellapi.h>
 
-#include "../AppCommon.h"
-#include "../Version.h"
-#include "../WindowShadowShared.h"
+#include "../common/AppCommon.h"
+#include "../common/UpdateCheck.h"
+#include "../common/Version.h"
+#include "../common/WindowShadowShared.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -367,7 +368,30 @@ App g;
 
 HWND g_aboutWindow = nullptr;
 RECT g_aboutLink{};
+RECT g_aboutRelease{};
 RECT g_aboutClose{};
+RECT g_aboutUpdate{};
+std::wstring g_aboutUpdateStatus;
+std::wstring g_aboutReleaseUrl;
+bool g_aboutUpdateBusy = false;
+constexpr UINT kMsgUpdateDone = WM_APP + 2;
+
+struct UpdateResult {
+    bool ok = false;
+    std::wstring latest;
+    std::wstring error;
+};
+
+DWORD WINAPI UpdateCheckThread(LPVOID param) {
+    auto* result = new UpdateResult();
+    result->ok = CheckForUpdate(L"WindowShadowTuner", L"WindowShadowTuner",
+                                result->latest, result->error);
+    if (!PostMessageW(static_cast<HWND>(param), kMsgUpdateDone, 0,
+                      reinterpret_cast<LPARAM>(result))) {
+        delete result;
+    }
+    return 0;
+}
 
 void ShowAbout();
 
@@ -507,8 +531,7 @@ void DrawSwitch(HDC dc, const RECT& rc, bool on, bool focus) {
     graphics.SetPixelOffsetMode(PixelOffsetModeHalf);
 
     SolidBrush card(GdiColor(g.theme.card));
-    graphics.FillRectangle(&card, rc.left, rc.top, rc.right - rc.left,
-                           rc.bottom - rc.top);
+    graphics.FillRectangle(&card, static_cast<INT>(rc.left), static_cast<INT>(rc.top), static_cast<INT>(rc.right - rc.left), static_cast<INT>(rc.bottom - rc.top));
 
     const int width = rc.right - rc.left;
     const int height = rc.bottom - rc.top;
@@ -557,8 +580,7 @@ void DrawSegment(HDC dc, const RECT& rc, const wchar_t* text, bool selected,
     graphics.SetSmoothingMode(SmoothingModeAntiAlias);
     graphics.SetPixelOffsetMode(PixelOffsetModeHalf);
     SolidBrush card(GdiColor(g.theme.card));
-    graphics.FillRectangle(&card, rc.left, rc.top, rc.right - rc.left,
-                           rc.bottom - rc.top);
+    graphics.FillRectangle(&card, static_cast<INT>(rc.left), static_cast<INT>(rc.top), static_cast<INT>(rc.right - rc.left), static_cast<INT>(rc.bottom - rc.top));
     if (rc.right <= rc.left || rc.bottom <= rc.top) {
         return;
     }
@@ -595,8 +617,7 @@ void DrawStepButton(HDC dc, const RECT& rc, const wchar_t* glyph, bool focus) {
     graphics.SetSmoothingMode(SmoothingModeAntiAlias);
     graphics.SetPixelOffsetMode(PixelOffsetModeHalf);
     SolidBrush card(GdiColor(g.theme.card));
-    graphics.FillRectangle(&card, rc.left, rc.top, rc.right - rc.left,
-                           rc.bottom - rc.top);
+    graphics.FillRectangle(&card, static_cast<INT>(rc.left), static_cast<INT>(rc.top), static_cast<INT>(rc.right - rc.left), static_cast<INT>(rc.bottom - rc.top));
     if (rc.right <= rc.left || rc.bottom <= rc.top) {
         return;
     }
@@ -620,13 +641,13 @@ void DrawStepButton(HDC dc, const RECT& rc, const wchar_t* glyph, bool focus) {
     SelectObject(dc, old);
 }
 
-void DrawActionButton(HDC dc, const RECT& rc, const wchar_t* text, bool focus) {
+void DrawActionButton(HDC dc, const RECT& rc, const wchar_t* text, bool focus,
+                      bool accent = false, bool disabled = false) {
     Graphics graphics(dc);
     graphics.SetSmoothingMode(SmoothingModeAntiAlias);
     graphics.SetPixelOffsetMode(PixelOffsetModeHalf);
     SolidBrush card(GdiColor(g.theme.card));
-    graphics.FillRectangle(&card, rc.left, rc.top, rc.right - rc.left,
-                           rc.bottom - rc.top);
+    graphics.FillRectangle(&card, static_cast<INT>(rc.left), static_cast<INT>(rc.top), static_cast<INT>(rc.right - rc.left), static_cast<INT>(rc.bottom - rc.top));
     if (rc.right <= rc.left || rc.bottom <= rc.top) {
         return;
     }
@@ -636,14 +657,24 @@ void DrawActionButton(HDC dc, const RECT& rc, const wchar_t* text, bool focus) {
                  static_cast<REAL>(rc.right - rc.left - 1),
                  static_cast<REAL>(rc.bottom - rc.top - 1),
                  static_cast<REAL>(Px(6)));
-    SolidBrush fill(GdiColor(g.theme.card));
-    graphics.FillPath(&fill, &path);
-    Pen border(GdiColor(focus ? g.theme.accent : g.theme.border),
-               focus ? 1.5f : 1.0f);
-    graphics.DrawPath(&border, &path);
+    COLORREF fillColor = accent ? g.theme.accent : g.theme.card;
+    COLORREF textColor = accent ? g.theme.onAccent : g.theme.text;
+    if (disabled) {
+        fillColor = MixColor(fillColor, g.theme.card, 55);
+        textColor = g.theme.muted;
+    }
+    {
+        SolidBrush fill(GdiColor(fillColor));
+        graphics.FillPath(&fill, &path);
+    }
+    if (!accent || disabled || focus) {
+        Pen border(GdiColor(focus && !accent ? g.theme.accent : g.theme.border),
+                   focus && !accent ? 1.5f : 1.0f);
+        graphics.DrawPath(&border, &path);
+    }
     HGDIOBJ old = SelectObject(dc, g.fontSegment);
     SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, g.theme.text);
+    SetTextColor(dc, textColor);
     RECT tr = rc;
     DrawTextW(dc, text, -1, &tr,
               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
@@ -1527,6 +1558,26 @@ int DrawAboutWrapped(HDC dc, const std::wstring& text, int x, int y, int width,
     return h;
 }
 
+void DrawAboutLink(HDC dc, const std::wstring& url, int x, int y,
+                   RECT& hit) {
+    HGDIOBJ oldFont = SelectObject(dc, g.fontSmall);
+    RECT measure = {0, 0, 0, 0};
+    DrawTextW(dc, url.c_str(), static_cast<int>(url.size()), &measure,
+              DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+    SelectObject(dc, oldFont);
+    const int linkW = measure.right - measure.left;
+    hit = {x, y - Px(2), x + linkW, y + Px(20)};
+    RECT r = {x, y, x + linkW, y + Px(20)};
+    DrawLabel(dc, url, r, g.fontSmall, g.theme.accent,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    HPEN pen = CreatePen(PS_SOLID, 1, g.theme.accent);
+    HGDIOBJ oldPen = SelectObject(dc, pen);
+    MoveToEx(dc, x, y + Px(16), nullptr);
+    LineTo(dc, x + linkW, y + Px(16));
+    SelectObject(dc, oldPen);
+    DeleteObject(pen);
+}
+
 void PaintAbout(HWND hwnd) {
     PAINTSTRUCT ps;
     HDC dc = BeginPaint(hwnd, &ps);
@@ -1553,6 +1604,8 @@ void PaintAbout(HWND hwnd) {
     const int textLeft = pad;
     const int textWidth = width - 2 * pad;
     int y = pad;
+    g_aboutLink = {};
+    g_aboutRelease = {};
 
     HFONT titleFont = MakeFont(Px(22), 700, L"Segoe UI");
     RECT r = {textLeft, y, width - pad, y + Px(32)};
@@ -1587,27 +1640,10 @@ void PaintAbout(HWND hwnd) {
               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     y += Px(24);
 
-    {
-        HGDIOBJ oldFont = SelectObject(mem, g.fontSmall);
-        RECT measure = {0, 0, 0, 0};
-        DrawTextW(mem, kRepoUrl, -1, &measure,
-                  DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
-        SelectObject(mem, oldFont);
-        const int linkW = measure.right - measure.left;
-        g_aboutLink = {textLeft, y - Px(2), textLeft + linkW, y + Px(20)};
-        r = {textLeft, y, textLeft + linkW, y + Px(20)};
-        DrawLabel(mem, kRepoUrl, r, g.fontSmall, g.theme.accent,
-                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        HPEN pen = CreatePen(PS_SOLID, 1, g.theme.accent);
-        HGDIOBJ oldPen = SelectObject(mem, pen);
-        MoveToEx(mem, textLeft, y + Px(16), nullptr);
-        LineTo(mem, textLeft + linkW, y + Px(16));
-        SelectObject(mem, oldPen);
-        DeleteObject(pen);
-    }
+    DrawAboutLink(mem, kRepoUrl, textLeft, y, g_aboutLink);
     y += Px(28);
 
-    DrawAboutWrapped(
+    y += DrawAboutWrapped(
         mem,
         T(L"Remerciements : HaVeN80 (mod Windhawk « Windows Shadows Tuner », "
           L"GPL-3.0), MinHook de Tsuda Kageyu (BSD 2-Clause), Pillow.",
@@ -1615,11 +1651,28 @@ void PaintAbout(HWND hwnd) {
           L"GPL-3.0), MinHook by Tsuda Kageyu (BSD 2-Clause), Pillow."),
         textLeft, y, textWidth, g.fontLabel, g.theme.muted);
 
+    if (!g_aboutUpdateStatus.empty()) {
+        y += Px(14);
+        y += DrawAboutWrapped(mem, g_aboutUpdateStatus, textLeft, y, textWidth,
+                              g.fontSmall, g.theme.text);
+        if (!g_aboutReleaseUrl.empty()) {
+            y += Px(8);
+            DrawAboutLink(mem, g_aboutReleaseUrl, textLeft, y, g_aboutRelease);
+            y += Px(20);
+        }
+    }
+
     const int closeW = Px(92);
     const int closeH = Px(30);
+    g_aboutUpdate = {pad, height - pad - closeH, pad + Px(210),
+                     height - pad};
+    DrawActionButton(mem, g_aboutUpdate,
+                     T(L"Vérifier les mises à jour", L"Check for updates"),
+                     false, false, g_aboutUpdateBusy);
     g_aboutClose = {width - pad - closeW, height - pad - closeH, width - pad,
                     height - pad};
-    DrawActionButton(mem, g_aboutClose, T(L"Fermer", L"Close"), false);
+    DrawActionButton(mem, g_aboutClose, T(L"Fermer", L"Close"), false,
+                     true, false);
 
     BitBlt(dc, 0, 0, width, height, mem, 0, 0, SRCCOPY);
     SelectObject(mem, oldBitmap);
@@ -1643,7 +1696,60 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam,
         } else if (PtInRect(&g_aboutLink, pt)) {
             ShellExecuteW(nullptr, L"open", kRepoUrl, nullptr, nullptr,
                           SW_SHOWNORMAL);
+        } else if (!g_aboutReleaseUrl.empty() &&
+                   PtInRect(&g_aboutRelease, pt)) {
+            ShellExecuteW(nullptr, L"open", g_aboutReleaseUrl.c_str(), nullptr,
+                          nullptr, SW_SHOWNORMAL);
+        } else if (PtInRect(&g_aboutUpdate, pt) && !g_aboutUpdateBusy) {
+            g_aboutUpdateBusy = true;
+            g_aboutUpdateStatus =
+                T(L"Vérification en cours…", L"Checking for updates…");
+            g_aboutReleaseUrl.clear();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            HANDLE thread = CreateThread(nullptr, 0, UpdateCheckThread, hwnd,
+                                         0, nullptr);
+            if (thread) {
+                CloseHandle(thread);
+            } else {
+                g_aboutUpdateBusy = false;
+                g_aboutUpdateStatus =
+                    T(L"Impossible de lancer la vérification.",
+                      L"Unable to start the update check.");
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
         }
+        return 0;
+    }
+    case kMsgUpdateDone: {
+        auto* result = reinterpret_cast<UpdateResult*>(lParam);
+        if (result) {
+            if (!result->ok) {
+                g_aboutUpdateStatus =
+                    std::wstring(T(L"Impossible de vérifier les mises à jour : ",
+                                   L"Cannot check for updates: ")) +
+                    result->error;
+                g_aboutReleaseUrl.clear();
+            } else if (IsNewerVersion(result->latest,
+                                      WST_VERSION_WSTRING)) {
+                g_aboutUpdateStatus =
+                    std::wstring(T(L"Nouvelle version disponible : ",
+                                   L"Update available: ")) +
+                    result->latest + T(L" (actuelle : ", L" (current: ") +
+                    WST_VERSION_WSTRING + L")";
+                g_aboutReleaseUrl =
+                    std::wstring(kRepoUrl) + L"/releases/tag/v" +
+                    result->latest;
+            } else {
+                g_aboutUpdateStatus =
+                    std::wstring(T(L"Vous utilisez déjà la dernière version (",
+                                   L"You are already using the latest version (")) +
+                    WST_VERSION_WSTRING + L").";
+                g_aboutReleaseUrl.clear();
+            }
+            delete result;
+        }
+        g_aboutUpdateBusy = false;
+        InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     }
     case WM_SETCURSOR:
@@ -1651,7 +1757,9 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam,
             POINT pt;
             GetCursorPos(&pt);
             ScreenToClient(hwnd, &pt);
-            if (PtInRect(&g_aboutClose, pt) || PtInRect(&g_aboutLink, pt)) {
+            if (PtInRect(&g_aboutClose, pt) || PtInRect(&g_aboutLink, pt) ||
+                (!g_aboutReleaseUrl.empty() && PtInRect(&g_aboutRelease, pt)) ||
+                (!g_aboutUpdateBusy && PtInRect(&g_aboutUpdate, pt))) {
                 SetCursor(LoadCursorW(nullptr, IDC_HAND));
                 return TRUE;
             }
@@ -1684,8 +1792,15 @@ void ShowAbout() {
         GetWindowLongPtrW(g.window, GWLP_HINSTANCE));
     RECT parent{};
     GetWindowRect(g.window, &parent);
-    const int w = Px(430);
-    const int h = Px(380);
+    const int w = Px(480);
+    const int h = Px(470);
+    g_aboutUpdateStatus.clear();
+    g_aboutReleaseUrl.clear();
+    g_aboutLink = {};
+    g_aboutRelease = {};
+    g_aboutClose = {};
+    g_aboutUpdate = {};
+    g_aboutUpdateBusy = false;
     int x = parent.left + ((parent.right - parent.left) - w) / 2;
     int y = parent.top + ((parent.bottom - parent.top) - h) / 2;
     RECT work{};
@@ -1714,6 +1829,8 @@ void ShowAbout() {
         EnableWindow(g.window, TRUE);
         return;
     }
+    DWORD corner = 2;  // DWMWCP_ROUND
+    SetDwmAttribute(g_aboutWindow, 33, &corner, sizeof(corner));
     ApplyDarkTitleBar(g_aboutWindow);
     SetForegroundWindow(g_aboutWindow);
     SetFocus(g_aboutWindow);

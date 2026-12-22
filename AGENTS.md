@@ -1,0 +1,9 @@
+# Instructions du projet WindowShadowTuner
+
+- Toute nouvelle fonctionnalité doit être disponible à la fois dans l'interface graphique (`WindowShadowTunerGui.exe`) et en ligne de commande (`WindowShadowTuner.exe`, commande ajoutée à l'aide `help`), avec `README.md`/`README.en.md` et `CHANGELOG.md`/`CHANGELOG.en.md` mis à jour dans le même commit (le français fait foi, l'anglais est tenu à jour en parallèle).
+- Tester les deux chemins avant de livrer : `build.cmd`, `bin\WindowShadowTuner.exe selfcheck`, `tools\selfcheck.cmd --logic-only`, `tools\selfcheck.cmd` (skip propre si `uDWM.dll` diffère de la cible ; ne jamais perturber un payload actif dans `dwm.exe`) et `tests\smoke-cli.ps1`.
+- La version vient uniquement des tags Git `vX.Y.Z` : `tools\version.ps1` génère `build\Version.generated.h` (`APP_VERSION` en CI, tag local + suffixe `-dev`/`-dirty` sinon). Ne pas éditer ni commiter de numéro de version à la main.
+- `build.cmd` utilise la dernière norme C++ supportée (`/std:c++23` ou `/std:c++23preview` sur MSVC récent, repli `/std:c++20`) ; garder les sources compatibles C++20 minimum.
+- CI (`.github/workflows/release.yml`) : push sur `main` touchant `src/**` ou `build.cmd` (et lancement manuel) → build + tests + release patch automatique taguée `vX.Y.Z` si la version du binaire correspond ; pull requests → build + tests sans release. Actions épinglées SHA, Dependabot actif.
+- `update-check` reste opt-in : uniquement sur action explicite (commande `update-check` ou bouton dans À propos), aucune vérification automatique, aucun téléchargement ni exécution automatique ; toute logique testable doit avoir un test hors ligne.
+- Ne jamais désinstaller, désactiver ni effacer les données d'une autre application ou d'un réglage utilisateur sans accord explicite (registre `HKCU\Software\WindowShadowTuner`, tâche planifiée, `%ProgramData%\WindowShadowTuner`, payload dans `dwm.exe`). Ne pas supprimer `AGENTS.md`.
