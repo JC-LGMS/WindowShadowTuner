@@ -28,3 +28,4 @@ if ($LASTEXITCODE -ne 2) {
     throw "unknown command should return 2 (got $LASTEXITCODE)"
 }
 Write-Output 'WST smoke-cli OK'
+exit 0
