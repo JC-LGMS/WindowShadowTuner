@@ -55,10 +55,12 @@ All dates are in YYYY-MM-DD format.
   About panel.
 - ✅ **Hidden process launch**: `RunHidden` delegates to `RunHiddenCapture`
   (one implementation of process creation/wait/timeout).
-- ⚠️ **Local `autostart on` test**: the UAC prompt was declined or cancelled
-  during the session; on this machine the old task still points to
-  `bin\WindowShadowTuner.exe` and is reported "stale" until
-  `WindowShadowTuner.exe autostart on` is run again as administrator.
+- ✅ **Protected task verified on this machine**: after accepting UAC,
+  `autostart on` created
+  `%ProgramData%\WindowShadowTuner\task\WindowShadowTuner.exe` and its DLL
+  (hashes identical to `bin\`, DACL: read/execute for `Everyone`, full control
+  for Administrators and `SYSTEM`), the task points to that protected path
+  (`schtasks /Run` → last result 0) and `autostart status` reports "enabled".
 
 ### Tests
 

@@ -56,10 +56,12 @@ Toutes les dates sont au format AAAA-MM-JJ.
   release et la page À propos.
 - ✅ **Lancement caché** : `RunHidden` délègue à `RunHiddenCapture` (une seule
   implémentation de création/attente/timeout de processus).
-- ⚠️ **Test local de `autostart on`** : l'invite UAC a été refusée ou annulée
-  pendant la session ; sur ce poste, l'ancienne tâche pointe encore
-  `bin\WindowShadowTuner.exe` et est signalée « périmée » tant que
-  `WindowShadowTuner.exe autostart on` n'a pas été relancé en administrateur.
+- ✅ **Tâche protégée vérifiée sur ce poste** : après acceptation de l'UAC,
+  `autostart on` a créé `%ProgramData%\WindowShadowTuner\task\WindowShadowTuner.exe`
+  et sa DLL (hashes identiques à `bin\`, DACL lecture/exécution pour
+  `Everyone`, contrôle total pour Administrateurs et `SYSTEM`), la tâche
+  pointe ce chemin protégé (`schtasks /Run` → dernier résultat 0) et
+  `autostart status` répond « activé ».
 
 ### Tests
 
