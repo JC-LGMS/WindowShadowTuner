@@ -24,7 +24,7 @@ All dates are in YYYY-MM-DD format.
 - ⚠️ **Local version**: without an exact tag on HEAD, the local binary reports
   `X.Y.Z-dev-dirty`; CI injects the clean tag version.
 
-## 2026-12-22 — Version 1.0.6: opt-in update-check, tag-based version, shared CI and tidied sources
+## 2026-12-22 — Version 1.0.0: opt-in update-check, tag-based version, shared CI and tidied sources
 
 ### ⚠️ Errors and issues
 

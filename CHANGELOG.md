@@ -25,7 +25,7 @@ Toutes les dates sont au format AAAA-MM-JJ.
 - ⚠️ **Version locale** : sans tag exact sur HEAD, le binaire local affiche
   `X.Y.Z-dev-dirty` ; la CI injecte la version propre du tag.
 
-## 2026-12-22 — Version 1.0.6 : update-check opt-in, version par tags, CI commune et sources rangées
+## 2026-12-22 — Version 1.0.0 : update-check opt-in, version par tags, CI commune et sources rangées
 
 ### ⚠️ Erreurs et problèmes
 
