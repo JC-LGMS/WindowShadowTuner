@@ -31,7 +31,7 @@ constexpr wchar_t kRequestMutexName[] = L"Local\\WindowShadowTunerRequest";
 // Bornes des réglages, en pourcentage de l'ombre d'origine.
 constexpr DWORD kIntensityMin = 0;
 constexpr DWORD kIntensityMax = 300;
-constexpr DWORD kSizeMin = 50;
+constexpr DWORD kSizeMin = 0;
 constexpr DWORD kSizeMax = 150;
 constexpr DWORD kDefaultIntensity = 100;
 constexpr DWORD kDefaultSize = 100;
@@ -67,7 +67,7 @@ constexpr BYTE kUdwmExpectedBorderBrushPrologue[] = {
 // de la clé du cache des pinceaux de bordure : réutiliser la couleur d'origine
 // peut donc ressortir un pinceau construit avec d'anciens paramètres (DWM ne
 // vide pas toujours ce cache pour les barres de titre sombres). On glisse une
-// clé de 15 bits propre au réglage dans les bits de mantisse de la couleur,
+// clé de 16 bits propre au réglage dans les bits de mantisse de la couleur,
 // sans effet visible, pour forcer une entrée de cache distincte. Clé 0
 // (désactivé ou 100 %/100 %) : couleur inchangée, ombres d'origine.
 inline unsigned ShadowCacheKey(bool enabled, DWORD intensity, DWORD size) {
@@ -79,7 +79,7 @@ inline unsigned ShadowCacheKey(bool enabled, DWORD intensity, DWORD size) {
     if (intensity == kDefaultIntensity && size == kDefaultSize) {
         return 0;
     }
-    // 301 valeurs d'intensité × 101 de taille = 30401 < 2^15.
+    // 301 valeurs d'intensité × 151 de taille = 45451 < 2^16.
     return 1u + intensity * (kSizeMax - kSizeMin + 1u) + (size - kSizeMin);
 }
 
@@ -109,7 +109,7 @@ inline void MakeKeyedShadowColor(const float in[4], float out[4],
         return;
     }
     SetStableColorBits(&out[0], key, 12);
-    SetStableColorBits(&out[1], (key >> 12) & 0x7u, 3);
+    SetStableColorBits(&out[1], (key >> 12) & 0xFu, 4);
     if (std::memcmp(in, out, 4 * sizeof(float)) != 0) {
         return;
     }

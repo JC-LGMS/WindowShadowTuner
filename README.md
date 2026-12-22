@@ -16,7 +16,8 @@ l'outil ne dépend d'aucun logiciel externe.
 
 - Intensité de l'ombre : **0 à 300 %** (100 % = ombre d'origine de Windows,
   50 % = plus discrète, 0 % = invisible).
-- Taille et flou de l'ombre : **50 à 150 %** (100 % = origine).
+- Taille et flou de l'ombre : **0 à 150 %** (100 % = origine ; à 0 %, les
+  rayons sont nuls et l'ombre n'est plus dessinée).
 - Désactivation (`off`) : restaure immédiatement les ombres d'origine.
 - Réglage appliqué aux fenêtres déjà ouvertes (bascule interne du réglage
   système, sans écriture dans le profil).
@@ -55,7 +56,7 @@ cd bin
     UAC) ; c'est le seul chemin qui peut injecter dans `dwm.exe`. Refuser
     l'UAC annule l'activation (l'interrupteur revient à désactivé).
   - Payload refusé (uDWM inconnue) : la fenêtre affiche le motif du refus.
-- **Intensité** (0 à 300 %) et **Taille et flou** (50 à 150 %) : boutons − / +,
+- **Intensité** (0 à 300 %) et **Taille et flou** (0 à 150 %) : boutons − / +,
   pas de 5, appliqués en direct au payload quand il est actif.
 - **Thème** : `Auto` (suit Windows), `Clair`, `Sombre` — mémorisé dans
   `GuiTheme`, avec la couleur d'accentuation Windows.
@@ -176,7 +177,7 @@ appliquée.
      paramètres d'ombre. Pour éviter qu'un pinceau déjà en cache (notamment
      pour les barres de titre sombres) ne soit resservi avec d'anciennes
      valeurs, le hook glisse dans les bits de mantisse de la couleur une clé
-     de 15 bits propre au réglage (écart visuel négligeable). Chaque réglage a
+     de 16 bits propre au réglage (écart visuel négligeable). Chaque réglage a
      ainsi sa propre entrée de cache ; à 100 %/100 % ou désactivé, la clé est
      nulle et la couleur d'origine est transmise telle quelle.
 4. Pour appliquer le réglage aux fenêtres existantes, le payload bascule
@@ -272,12 +273,12 @@ Le test charge `uDWM.dll` et le payload dans son propre processus, vérifie que
 `uDWM.dll` correspond aux constantes partagées de `WindowShadowShared.h`
 (horodatage, taille d'image et prologues de `GetShadowParameters` et
 `GetBorderBrush`), contrôle la clé de cache (nulle pour l'ombre d'origine,
-unique sur 15 bits pour tous les réglages) et la couleur codée (distincte de
+unique sur 16 bits pour tous les réglages) et la couleur codée (distincte de
 l'entrée, écart visuel négligeable, entrée jamais modifiée), crée la section et
 l'événement de réveil, pilote la section comme le CLI (en signalant
 l'événement à chaque requête) et appelle `GetShadowParameters` pour vérifier
-les valeurs mises à l'échelle (50 %/120 %, désactivé, 0 %/50 %, 300 %/150 %
-avec opacités bornées à 1). Il refuse de s'exécuter si un payload tourne déjà
+les valeurs mises à l'échelle (50 %/120 %, désactivé, 0 %/50 %, 300 %/150 %,
+300 %/0 % avec opacités bornées à 1). Il refuse de s'exécuter si un payload tourne déjà
 dans la session (section déjà créée). Comme le payload réel, il bascule
 brièvement le réglage système des ombres le temps du test, puis attend la fin
 de cette bascule avant de quitter pour ne pas laisser les ombres coupées.

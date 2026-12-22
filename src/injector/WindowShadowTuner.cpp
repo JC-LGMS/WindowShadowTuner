@@ -690,15 +690,14 @@ int RunCliSelfCheck() {
     check(IsValidIntensity(0) && IsValidIntensity(300) &&
               !IsValidIntensity(301),
           L"bornes d'intensité 0..300", L"intensity bounds 0..300");
-    check(IsValidSize(50) && IsValidSize(150) && !IsValidSize(49) &&
-              !IsValidSize(151),
-          L"bornes taille/flou 50..150", L"size/blur bounds 50..150");
+    check(IsValidSize(0) && IsValidSize(150) && !IsValidSize(151),
+          L"bornes taille/flou 0..150", L"size/blur bounds 0..150");
 
     Config cfg;
     cfg.intensity = 999;
     cfg.size = -10;
     NormalizeConfig(cfg);
-    check(cfg.intensity == 300 && cfg.size == 50,
+    check(cfg.intensity == 300 && cfg.size == 0,
           L"NormalizeConfig borne intensité et taille",
           L"NormalizeConfig clamps intensity and size");
 
@@ -958,7 +957,7 @@ int CmdStatus() {
         wprintf(L"Intensity          : %lu %% (0 to 300, 100 = original "
                 L"shadow)\n",
                 intensity);
-        wprintf(L"Size and blur      : %lu %% (50 to 150, 100 = original "
+        wprintf(L"Size and blur      : %lu %% (0 to 150, 100 = original "
                 L"shadow)\n",
                 size);
         wprintf(L"Start with Windows : %s\n", TaskStateText(QueryTaskState()));
@@ -968,7 +967,7 @@ int CmdStatus() {
         wprintf(L"Intensité          : %lu %% (0 à 300, 100 = ombre "
                 L"d'origine)\n",
                 intensity);
-        wprintf(L"Taille et flou     : %lu %% (50 à 150, 100 = ombre "
+        wprintf(L"Taille et flou     : %lu %% (0 à 150, 100 = ombre "
                 L"d'origine)\n",
                 size);
         wprintf(L"Démarrage Windows  : %s\n", TaskStateText(QueryTaskState()));
@@ -1033,7 +1032,7 @@ void PrintUsage() {
         L"      restaure les ombres d'origine de Windows\n"
         L"  WindowShadowTuner.exe apply [--size N] [--intensity N]\n"
         L"      enregistre puis applique ; intensité 0 à 300 %%, "
-        L"taille/flou 50 à 150 %%\n"
+        L"taille/flou 0 à 150 %%\n"
         L"      (100 = ombre d'origine ; --size=120 et --intensity 80 sont "
         L"acceptés)\n"
         L"  WindowShadowTuner.exe resume\n"
@@ -1061,7 +1060,7 @@ void PrintUsage() {
         L"  WindowShadowTuner.exe off\n"
         L"      restore the original Windows shadows\n"
         L"  WindowShadowTuner.exe apply [--size N] [--intensity N]\n"
-        L"      save then apply; intensity 0 to 300 %%, size/blur 50 to 150 %%\n"
+        L"      save then apply; intensity 0 to 300 %%, size/blur 0 to 150 %%\n"
         L"      (100 = original shadow; --size=120 and --intensity 80 are "
         L"accepted)\n"
         L"  WindowShadowTuner.exe resume\n"

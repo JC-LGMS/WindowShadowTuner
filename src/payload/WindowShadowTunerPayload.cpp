@@ -52,7 +52,7 @@ using GetBorderBrush_t =
 GetBorderBrush_t g_getBorderBrushOriginal = nullptr;
 
 // Réglage appliqué, publié en une seule valeur atomique : bit 0 = activé,
-// bits 1..9 = intensité (0..300), bits 10..17 = taille (50..150). Échelles et
+// bits 1..9 = intensité (0..300), bits 10..17 = taille (0..150). Échelles et
 // clé de cache en dérivent, donc un pinceau construit sous une clé utilise
 // toujours les paramètres de cette même clé.
 std::atomic<uint64_t> g_applied{0};

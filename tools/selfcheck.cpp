@@ -123,14 +123,14 @@ int wmain(int argc, wchar_t** argv) {
 
     // Clé de cache et couleur codée (logique pure, sans uDWM).
     bool keysOk = true;
-    bool seen[1u << 15] = {};
+    bool seen[1u << 16] = {};
     for (DWORD intensity = wst::kIntensityMin; intensity <= wst::kIntensityMax;
          ++intensity) {
         for (DWORD size = wst::kSizeMin; size <= wst::kSizeMax; ++size) {
             const unsigned key = wst::ShadowCacheKey(true, intensity, size);
             const bool neutral = intensity == wst::kDefaultIntensity &&
                                  size == wst::kDefaultSize;
-            if (neutral != (key == 0) || key > 0x7FFFu ||
+            if (neutral != (key == 0) || key > 0xFFFFu ||
                 (key != 0 && seen[key])) {
                 keysOk = false;
             }
@@ -140,7 +140,7 @@ int wmain(int argc, wchar_t** argv) {
         }
     }
     keysOk = keysOk && wst::ShadowCacheKey(false, 50, 130) == 0;
-    Check(keysOk, L"clé de cache : 0 pour l'ombre d'origine, unique sur 15 bits");
+    Check(keysOk, L"clé de cache : 0 pour l'ombre d'origine, unique sur 16 bits");
 
     const float input[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     float out[4] = {};
@@ -251,6 +251,15 @@ int wmain(int argc, wchar_t** argv) {
     s = Call(fn);
     Check(CheckScaled(s, base, 1.50f, 3.0f),
           L"intensité 300 %, taille 150 % (opacités bornées à 1)");
+    wprintf(L"    rayons %.3f / %.3f, opacités %.3f / %.3f\n", s.r1, s.r2,
+            s.a1, s.a2);
+
+    Request(shared, 1, 300, 0);
+    Check(WaitApplied(shared, 5, 3000),
+          L"requête « 300 %, taille 0 % » appliquée");
+    s = Call(fn);
+    Check(CheckScaled(s, base, 0.0f, 3.0f),
+          L"intensité 300 %, taille 0 % (rayons nuls, opacités bornées à 1)");
     wprintf(L"    rayons %.3f / %.3f, opacités %.3f / %.3f\n", s.r1, s.r2,
             s.a1, s.a2);
 
