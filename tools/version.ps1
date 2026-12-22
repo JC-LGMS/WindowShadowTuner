@@ -1,6 +1,6 @@
 # Genere build\Version.generated.h : X.Y.Z en CI (APP_VERSION / -Version),
 # sinon X.Y.Z[-dev][-dirty] a partir du dernier tag Git.
-param([string]$Version = $env:APP_VERSION)
+param([string]$RequestedVersion = $env:APP_VERSION)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $major = 1
@@ -9,10 +9,10 @@ $patch = 0
 $suffix = '-dev'
 $version = $null
 
-if (-not [string]::IsNullOrWhiteSpace($Version)) {
-    $version = $Version.Trim()
+if (-not [string]::IsNullOrWhiteSpace($RequestedVersion)) {
+    $version = $RequestedVersion.Trim()
     if ($version -notmatch '^v?(\d+)\.(\d+)\.(\d+)$') {
-        throw "Version invalide : $Version (attendu X.Y.Z)"
+        throw "Version invalide : $RequestedVersion (attendu X.Y.Z)"
     }
     $major = [int]$Matches[1]
     $minor = [int]$Matches[2]
