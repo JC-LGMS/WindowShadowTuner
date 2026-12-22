@@ -111,8 +111,11 @@ cd bin
   GPL-3.0-or-later, copyright, lien cliquable vers le dépôt GitHub et vers la
   release si une version plus récente est trouvée, remerciements, statut de
   mise à jour, bouton « Vérifier les mises à jour » grisé pendant la
-  vérification et bouton **Fermer** accentué, fenêtre 480 × 470), bouton
-  **Réinitialiser** à droite et numéro de version centré (`vX.Y.Z`).
+  vérification et bouton **Fermer** accentué, fenêtre 480 × 470), panneau
+  utilisable au clavier (Tab/Maj+Tab entre les liens et boutons, Entrée/Espace
+  pour activer, Échap pour fermer, anneau de focus visible, focus initial sur
+  **Fermer**), bouton **Réinitialiser** à droite et numéro de version centré
+  (`vX.Y.Z`).
 - Fermer la fenêtre quitte l'interface ; le payload continue de régler les
   ombres dans `dwm.exe`. Une deuxième exécution de l'interface ramène la
   fenêtre existante au premier plan. Les modifications faites par le CLI
@@ -424,7 +427,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\smoke-gui.ps1
 Le script lance `WindowShadowTunerGui.exe`, vérifie la fenêtre principale et
 les contrôles importants (interrupteur, bouton **À propos**, bouton
 **Réinitialiser**), ouvre le panneau **À propos** par clic, vérifie son titre,
-le ferme, puis ferme l'interface et contrôle que le processus se termine. Il
+le pilote au clavier (Tab, Échap, Entrée sur **Fermer**, fermeture par
+WM_CLOSE), puis ferme l'interface et contrôle que le processus se termine. Il
 refuse de s'exécuter si l'interface est déjà ouverte et n'arrête aucun
 processus existant ; il ne modifie ni le réglage des ombres, ni le thème, ni
 la langue, ni la tâche planifiée (seule la position de fenêtre courante est

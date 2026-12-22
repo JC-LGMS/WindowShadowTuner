@@ -377,6 +377,14 @@ RECT g_aboutUpdate{};
 std::wstring g_aboutUpdateStatus;
 std::wstring g_aboutReleaseUrl;
 bool g_aboutUpdateBusy = false;
+
+enum AboutFocus {
+    kAboutFocusRepo = 0,
+    kAboutFocusRelease,
+    kAboutFocusUpdate,
+    kAboutFocusClose
+};
+int g_aboutFocus = kAboutFocusClose;
 constexpr UINT kMsgUpdateDone = WM_APP + 2;
 
 struct UpdateResult {
@@ -676,10 +684,13 @@ void DrawActionButton(HDC dc, const RECT& rc, const wchar_t* text, bool focus,
         SolidBrush fill(GdiColor(fillColor));
         graphics.FillPath(&fill, &path);
     }
-    if (!accent || disabled || focus) {
-        Pen border(GdiColor(focus && !accent ? g.theme.accent : g.theme.border),
-                   focus && !accent ? 1.5f : 1.0f);
+    if (!accent || disabled) {
+        Pen border(GdiColor(g.theme.border), 1.0f);
         graphics.DrawPath(&border, &path);
+    }
+    if (focus) {
+        Pen ring(GdiColor(accent ? g.theme.onAccent : g.theme.accent), 1.5f);
+        graphics.DrawPath(&ring, &path);
     }
     HGDIOBJ old = SelectObject(dc, g.fontSegment);
     SetBkMode(dc, TRANSPARENT);
@@ -1625,6 +1636,20 @@ void DrawAboutLink(HDC dc, const std::wstring& url, int x, int y,
     DeleteObject(pen);
 }
 
+void DrawAboutFocusRing(HDC dc, const RECT& rc) {
+    Graphics graphics(dc);
+    graphics.SetSmoothingMode(SmoothingModeAntiAlias);
+    graphics.SetPixelOffsetMode(PixelOffsetModeHalf);
+    GraphicsPath path;
+    AddRoundRect(path, static_cast<REAL>(rc.left) + 0.5f,
+                 static_cast<REAL>(rc.top) + 0.5f,
+                 static_cast<REAL>(rc.right - rc.left - 1),
+                 static_cast<REAL>(rc.bottom - rc.top - 1),
+                 static_cast<REAL>(Px(4)));
+    Pen ring(GdiColor(g.theme.accent), 1.5f);
+    graphics.DrawPath(&ring, &path);
+}
+
 void PaintAbout(HWND hwnd) {
     PAINTSTRUCT ps;
     HDC dc = BeginPaint(hwnd, &ps);
@@ -1688,6 +1713,9 @@ void PaintAbout(HWND hwnd) {
     y += Px(24);
 
     DrawAboutLink(mem, kWstRepoUrl, textLeft, y, g_aboutLink);
+    if (g_aboutFocus == kAboutFocusRepo) {
+        DrawAboutFocusRing(mem, g_aboutLink);
+    }
     y += Px(28);
 
     y += DrawAboutWrapped(
@@ -1705,6 +1733,9 @@ void PaintAbout(HWND hwnd) {
         if (!g_aboutReleaseUrl.empty()) {
             y += Px(8);
             DrawAboutLink(mem, g_aboutReleaseUrl, textLeft, y, g_aboutRelease);
+            if (g_aboutFocus == kAboutFocusRelease) {
+                DrawAboutFocusRing(mem, g_aboutRelease);
+            }
             y += Px(20);
         }
     }
@@ -1715,17 +1746,102 @@ void PaintAbout(HWND hwnd) {
                      height - pad};
     DrawActionButton(mem, g_aboutUpdate,
                      T(L"Vérifier les mises à jour", L"Check for updates"),
-                     false, false, g_aboutUpdateBusy);
+                     g_aboutFocus == kAboutFocusUpdate, false,
+                     g_aboutUpdateBusy);
     g_aboutClose = {width - pad - closeW, height - pad - closeH, width - pad,
                     height - pad};
-    DrawActionButton(mem, g_aboutClose, T(L"Fermer", L"Close"), false,
-                     true, false);
+    DrawActionButton(mem, g_aboutClose, T(L"Fermer", L"Close"),
+                     g_aboutFocus == kAboutFocusClose, true, false);
 
     BitBlt(dc, 0, 0, width, height, mem, 0, 0, SRCCOPY);
     SelectObject(mem, oldBitmap);
     DeleteObject(bitmap);
     DeleteDC(mem);
     EndPaint(hwnd, &ps);
+}
+
+bool AboutFocusable(int control) {
+    if (control == kAboutFocusRelease) {
+        return !g_aboutReleaseUrl.empty();
+    }
+    if (control == kAboutFocusUpdate) {
+        return !g_aboutUpdateBusy;
+    }
+    return true;
+}
+
+void SetAboutFocus(HWND hwnd, int control) {
+    g_aboutFocus = control;
+    InvalidateRect(hwnd, nullptr, FALSE);
+}
+
+void MoveAboutFocus(HWND hwnd, int direction) {
+    const int order[] = {kAboutFocusRepo, kAboutFocusRelease, kAboutFocusUpdate,
+                         kAboutFocusClose};
+    const int count = static_cast<int>(sizeof(order) / sizeof(order[0]));
+    int index = 0;
+    for (int i = 0; i < count; ++i) {
+        if (order[i] == g_aboutFocus) {
+            index = i;
+            break;
+        }
+    }
+    for (int i = 0; i < count; ++i) {
+        index = (index + direction + count) % count;
+        if (AboutFocusable(order[index])) {
+            SetAboutFocus(hwnd, order[index]);
+            return;
+        }
+    }
+}
+
+void StartAboutUpdateCheck(HWND hwnd) {
+    if (g_aboutUpdateBusy) {
+        return;
+    }
+    g_aboutUpdateBusy = true;
+    if (g_aboutFocus == kAboutFocusUpdate ||
+        g_aboutFocus == kAboutFocusRelease) {
+        g_aboutFocus = kAboutFocusClose;
+    }
+    g_aboutUpdateStatus =
+        T(L"Vérification en cours…", L"Checking for updates…");
+    g_aboutReleaseUrl.clear();
+    InvalidateRect(hwnd, nullptr, FALSE);
+    HANDLE thread = CreateThread(nullptr, 0, UpdateCheckThread, hwnd, 0,
+                                 nullptr);
+    if (thread) {
+        CloseHandle(thread);
+    } else {
+        g_aboutUpdateBusy = false;
+        g_aboutUpdateStatus =
+            T(L"Impossible de lancer la vérification.",
+              L"Unable to start the update check.");
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+}
+
+void ActivateAboutControl(HWND hwnd, int control) {
+    switch (control) {
+    case kAboutFocusClose:
+        DestroyWindow(hwnd);
+        break;
+    case kAboutFocusRepo:
+        ShellExecuteW(nullptr, L"open", kWstRepoUrl, nullptr, nullptr,
+                      SW_SHOWNORMAL);
+        break;
+    case kAboutFocusRelease:
+        if (!g_aboutReleaseUrl.empty()) {
+            ShellExecuteW(nullptr, L"open", g_aboutReleaseUrl.c_str(), nullptr,
+                          nullptr, SW_SHOWNORMAL);
+        }
+        break;
+    case kAboutFocusUpdate:
+        StartAboutUpdateCheck(hwnd);
+        break;
+    default:
+        break;
+    }
 }
 
 LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam,
@@ -1741,29 +1857,17 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam,
         if (PtInRect(&g_aboutClose, pt)) {
             DestroyWindow(hwnd);
         } else if (PtInRect(&g_aboutLink, pt)) {
-            ShellExecuteW(nullptr, L"open", kWstRepoUrl, nullptr, nullptr,
-                          SW_SHOWNORMAL);
+            g_aboutFocus = kAboutFocusRepo;
+            InvalidateRect(hwnd, nullptr, FALSE);
+            ActivateAboutControl(hwnd, kAboutFocusRepo);
         } else if (!g_aboutReleaseUrl.empty() &&
                    PtInRect(&g_aboutRelease, pt)) {
-            ShellExecuteW(nullptr, L"open", g_aboutReleaseUrl.c_str(), nullptr,
-                          nullptr, SW_SHOWNORMAL);
-        } else if (PtInRect(&g_aboutUpdate, pt) && !g_aboutUpdateBusy) {
-            g_aboutUpdateBusy = true;
-            g_aboutUpdateStatus =
-                T(L"Vérification en cours…", L"Checking for updates…");
-            g_aboutReleaseUrl.clear();
+            g_aboutFocus = kAboutFocusRelease;
             InvalidateRect(hwnd, nullptr, FALSE);
-            HANDLE thread = CreateThread(nullptr, 0, UpdateCheckThread, hwnd,
-                                         0, nullptr);
-            if (thread) {
-                CloseHandle(thread);
-            } else {
-                g_aboutUpdateBusy = false;
-                g_aboutUpdateStatus =
-                    T(L"Impossible de lancer la vérification.",
-                      L"Unable to start the update check.");
-                InvalidateRect(hwnd, nullptr, FALSE);
-            }
+            ActivateAboutControl(hwnd, kAboutFocusRelease);
+        } else if (!g_aboutUpdateBusy && PtInRect(&g_aboutUpdate, pt)) {
+            g_aboutFocus = kAboutFocusUpdate;
+            ActivateAboutControl(hwnd, kAboutFocusUpdate);
         }
         return 0;
     }
@@ -1796,6 +1900,10 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam,
             delete result;
         }
         g_aboutUpdateBusy = false;
+        if (g_aboutFocus == kAboutFocusRelease &&
+            g_aboutReleaseUrl.empty()) {
+            g_aboutFocus = kAboutFocusClose;
+        }
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     }
@@ -1813,8 +1921,17 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam,
         }
         break;
     case WM_KEYDOWN:
-        if (wParam == VK_ESCAPE || wParam == VK_RETURN) {
+        if (wParam == VK_ESCAPE) {
             DestroyWindow(hwnd);
+            return 0;
+        }
+        if (wParam == VK_TAB) {
+            MoveAboutFocus(hwnd,
+                           (GetKeyState(VK_SHIFT) & 0x8000) ? -1 : 1);
+            return 0;
+        }
+        if (wParam == VK_RETURN || wParam == VK_SPACE) {
+            ActivateAboutControl(hwnd, g_aboutFocus);
             return 0;
         }
         break;
@@ -1848,6 +1965,7 @@ void ShowAbout() {
     g_aboutClose = {};
     g_aboutUpdate = {};
     g_aboutUpdateBusy = false;
+    g_aboutFocus = kAboutFocusClose;
     int x = parent.left + ((parent.right - parent.left) - w) / 2;
     int y = parent.top + ((parent.bottom - parent.top) - h) / 2;
     RECT work{};

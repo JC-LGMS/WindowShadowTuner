@@ -25,6 +25,22 @@ Toutes les dates sont au format AAAA-MM-JJ.
 - ⚠️ **Version locale** : sans tag exact sur HEAD, le binaire local affiche
   `X.Y.Z-dev-dirty` ; la CI injecte la version propre du tag.
 
+## 2026-12-23 — Version 1.0.3 : panneau À propos utilisable au clavier
+
+### Corrections
+
+- **Panneau À propos** : navigation clavier complète — Tab/Maj+Tab entre le
+  lien du dépôt, le lien de release (quand il est présent), « Vérifier les
+  mises à jour » et « Fermer », Entrée/Espace pour activer, Échap pour fermer,
+  anneau de focus visible ; focus initial sur **Fermer**, qui ignore le lien de
+  release absent et le bouton de vérification pendant la vérification.
+
+### Tests
+
+- `build.cmd` OK ; `tests\smoke-gui.ps1` étendu (Tab ne ferme pas, Échap et
+  Entrée sur **Fermer** ferment le panneau) OK ; vérification visuelle de
+  l'anneau de focus.
+
 ## 2026-12-22 — Version 1.0.2 : corrections de l'audit (tâche protégée, injection, repli, tests et CI)
 
 ### ⚠️ Erreurs et problèmes

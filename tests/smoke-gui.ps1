@@ -118,15 +118,33 @@ try {
     $aboutTitle = [WstSmokeNative]::TitleOf($about)
     if ([string]::IsNullOrWhiteSpace($aboutTitle)) { throw "Titre du panneau A propos vide." }
 
+    # Clavier : Tab ne ferme pas, Echap ferme, Entree sur Fermer ferme.
+    function Close-About([IntPtr]$h) {
+        $deadline = [DateTime]::UtcNow.AddMilliseconds(5000)
+        while ([DateTime]::UtcNow -lt $deadline) {
+            if ([WstSmokeNative]::FindWindow([uint32]$p.Id, 'WindowShadowTunerAbout') -eq [IntPtr]::Zero) { return $true }
+            Start-Sleep -Milliseconds 100
+        }
+        return $false
+    }
+    [void][WstSmokeNative]::PostMessageW($about, 0x0100, [IntPtr]0x09, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 150
+    if ([WstSmokeNative]::FindWindow([uint32]$p.Id, 'WindowShadowTunerAbout') -eq [IntPtr]::Zero) {
+        throw "Tab a ferme le panneau A propos."
+    }
+    [void][WstSmokeNative]::PostMessageW($about, 0x0100, [IntPtr]0x1B, [IntPtr]::Zero)
+    if (-not (Close-About $about)) { throw "Panneau A propos non ferme apres Echap." }
+    [void][WstSmokeNative]::PostMessageW($aboutButton, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+    $about = Wait-ForWindow ([uint32]$p.Id) 'WindowShadowTunerAbout' 5000
+    if ($about -eq [IntPtr]::Zero) { throw "Panneau A propos non rouvert." }
+    [void][WstSmokeNative]::PostMessageW($about, 0x0100, [IntPtr]0x0D, [IntPtr]::Zero)
+    if (-not (Close-About $about)) { throw "Panneau A propos non ferme apres Entree sur Fermer." }
+    if ($p.HasExited) { throw "L'interface s'est fermee en fermant le panneau A propos." }
+    [void][WstSmokeNative]::PostMessageW($aboutButton, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+    $about = Wait-ForWindow ([uint32]$p.Id) 'WindowShadowTunerAbout' 5000
+    if ($about -eq [IntPtr]::Zero) { throw "Panneau A propos non rouvert." }
     [void][WstSmokeNative]::PostMessageW($about, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
-    $deadline = [DateTime]::UtcNow.AddMilliseconds(5000)
-    while ([DateTime]::UtcNow -lt $deadline) {
-        if ([WstSmokeNative]::FindWindow([uint32]$p.Id, 'WindowShadowTunerAbout') -eq [IntPtr]::Zero) { break }
-        Start-Sleep -Milliseconds 100
-    }
-    if ([WstSmokeNative]::FindWindow([uint32]$p.Id, 'WindowShadowTunerAbout') -ne [IntPtr]::Zero) {
-        throw "Panneau A propos non ferme apres WM_CLOSE."
-    }
+    if (-not (Close-About $about)) { throw "Panneau A propos non ferme apres WM_CLOSE." }
     if ($p.HasExited) { throw "L'interface s'est fermee en fermant le panneau A propos." }
 
     [void][WstSmokeNative]::PostMessageW($main, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)

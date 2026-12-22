@@ -24,6 +24,21 @@ All dates are in YYYY-MM-DD format.
 - ⚠️ **Local version**: without an exact tag on HEAD, the local binary reports
   `X.Y.Z-dev-dirty`; CI injects the clean tag version.
 
+## 2026-12-23 — Version 1.0.3: keyboard-usable About panel
+
+### Fixes
+
+- **About panel**: full keyboard navigation — Tab/Shift+Tab between the
+  repository link, the release link (when present), "Check for updates" and
+  "Close", Enter/Space to activate, Esc to close, visible focus ring; initial
+  focus on **Close**, skipping the absent release link and the update button
+  while checking.
+
+### Tests
+
+- `build.cmd` OK; `tests\smoke-gui.ps1` extended (Tab does not close, Esc and
+  Enter on **Close** close the panel) OK; visual check of the focus ring.
+
 ## 2026-12-22 — Version 1.0.2: audit fixes (protected task, injection, fallback, tests and CI)
 
 ### ⚠️ Errors and issues

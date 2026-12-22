@@ -106,8 +106,10 @@ cd bin
   GPL-3.0-or-later license, copyright, clickable link to the GitHub
   repository and to the release when a newer version is found, credits,
   update status, "Check for updates" button greyed out while checking and
-  accented **Close** button, 480 × 470 window), **Reset** button on the right
-  and centred version number (`vX.Y.Z`).
+  accented **Close** button, 480 × 470 window), panel usable with the keyboard
+  (Tab/Shift+Tab between links and buttons, Enter/Space to activate, Esc to
+  close, visible focus ring, initial focus on **Close**), **Reset** button on
+  the right and centred version number (`vX.Y.Z`).
 - Closing the window quits the interface; the payload keeps tuning the
   shadows in `dwm.exe`. Running the interface a second time brings the
   existing window to the foreground. Changes made by the CLI while the
@@ -409,8 +411,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\smoke-gui.ps1
 
 The script starts `WindowShadowTunerGui.exe`, checks the main window and key
 controls (switch, **About** button, **Reset** button), opens the **About**
-panel by clicking, checks its title, closes it, then closes the interface and
-checks that the process exits. It refuses to run if the interface is already
+panel by clicking, checks its title, drives it with the keyboard (Tab, Esc,
+Enter on **Close**, WM_CLOSE close), then closes the interface and checks that
+the process exits. It refuses to run if the interface is already
 open and never stops an existing process; it changes neither the shadow
 setting, nor the theme, nor the language, nor the scheduled task (only the
 current window position is saved again on close). Visual checking of the
